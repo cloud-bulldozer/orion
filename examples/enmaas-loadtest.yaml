@@ -1,0 +1,20 @@
+# EnMaaS gateway load test - change point detection.
+
+metricsFile: metrics/enmaas-loadtest-metrics.yaml
+
+# The job matrix, used by the metrics file to build jobName filters.
+# Must match what the kube-burner run actually swept - a level that was never
+# run produces an empty series rather than an error.
+enmaas_modes: "{{ enmaas_modes | default('gateway') }}"
+enmaas_models: "{{ enmaas_models | default('gpt-4o-openai') }}"
+enmaas_concurrency_levels: "{{ enmaas_concurrency_levels | default('100,200') }}"
+
+tests:
+  - name: enmaas-loadtest
+    metadata:
+      platform: AWS
+      clusterType: rosa-hcp
+      workerNodesType: m6i.4xlarge
+      totalNodes: 5
+      wildcard:
+        ocpVersion: "{{ version | default('4.22') }}*"

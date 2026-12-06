@@ -1,0 +1,664 @@
+# EnMaaS gateway load test - shared Orion metrics.
+#
+# Each metric group_by's the labels its profile query carries, so changepoints
+# land on a single pod/route/node rather than a blend. group_by takes one
+# field; constant labels come from fan_out so the name keeps the full set.
+#
+# Jinja is hidden behind `#` so the raw template still lints as YAML.
+# direction: 1 = lower better | -1 = higher better | 0 = both
+#
+# {%- set enmaas_modes = (enmaas_modes | default('gateway', true)).split(',') %}
+# {%- set enmaas_models = (enmaas_models | default('gpt-4o-openai', true)).split(',') %}
+# {%- set enmaas_levels = (enmaas_concurrency_levels | default('100,200', true)).split(',') %}
+# {%- set enmaas_jobs = [] %}
+# {%- for mode in enmaas_modes %}
+# {%- for model in enmaas_models %}
+# {%- for level in enmaas_levels %}
+# {%- set job = '%s-%s-c%s' | format(mode | trim, model | trim, level | trim) %}
+# {%- set _ = enmaas_jobs.append(job) %}
+# {%- endfor %}{%- endfor %}{%- endfor %}
+
+# ===========================================================================
+# Load generator - no group_by: one pod per run, so grouping gives 1-point series
+# ===========================================================================
+
+# Loadgen CPU %.
+- name: ${job}-enmaasLoadgenContainerCPU-${ns}
+  metricName.keyword: enmaasLoadgenContainerCPU
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: enmaas-stage-tests
+# {%- endfor %}
+
+# Non-zero means the kernel held the client back; that run understates the gateway.
+- name: ${job}-enmaasLoadgenCPUThrottling-${ns}
+  metricName.keyword: enmaasLoadgenCPUThrottling
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: enmaas-stage-tests
+# {%- endfor %}
+
+# Loadgen memory.
+- name: ${job}-enmaasLoadgenContainerMemory-${ns}
+  metricName.keyword: enmaasLoadgenContainerMemory
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: enmaas-stage-tests
+# {%- endfor %}
+
+# ===========================================================================
+# Gateway plane - praxis, maas-api, metering-service (namespace enmaas)
+# ===========================================================================
+
+# Gateway CPU per pod.
+- name: ${job}-enmaasGatewayCPU-${labels.pod.keyword}-${ctr}-${ns}
+  metricName.keyword: enmaasGatewayContainerCPU
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+# {%- for ctr in ['praxis', 'maas-api', 'metering-service'] %}
+    - job: {{ job }}
+      ctr: {{ ctr }}
+      ns: enmaas
+# {%- endfor %}{%- endfor %}
+
+# CFS throttling per pod. Profile is by (container, pod) - no namespace.
+- name: ${job}-enmaasGatewayCPUThrottling-${labels.pod.keyword}-${ctr}
+  metricName.keyword: enmaasGatewayCPUThrottling
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+# {%- for ctr in ['praxis', 'maas-api', 'metering-service'] %}
+    - job: {{ job }}
+      ctr: {{ ctr }}
+# {%- endfor %}{%- endfor %}
+
+# Working set per pod - what the OOM killer acts on.
+- name: ${job}-enmaasGatewayWorkingSet-${labels.pod.keyword}-${ctr}-${ns}
+  metricName.keyword: enmaasGatewayContainerWorkingSet
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+# {%- for ctr in ['praxis', 'maas-api', 'metering-service'] %}
+    - job: {{ job }}
+      ctr: {{ ctr }}
+      ns: enmaas
+# {%- endfor %}{%- endfor %}
+
+# RSS per pod. Tracks working set; act on working set.
+- name: ${job}-enmaasGatewayRSS-${labels.pod.keyword}-${ctr}-${ns}
+  metricName.keyword: enmaasGatewayContainerMemory
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+# {%- for ctr in ['praxis', 'maas-api', 'metering-service'] %}
+    - job: {{ job }}
+      ctr: {{ ctr }}
+      ns: enmaas
+# {%- endfor %}{%- endfor %}
+
+# Memory limit, by (container) only. A changepoint is a rightsizing change.
+- name: ${job}-enmaasGatewayMemoryLimit-${labels.container.keyword}
+  metricName.keyword: enmaasGatewayContainerMemoryLimit
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.container.keyword
+  agg:
+    agg_type: max
+  direction: 0
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Gateway pod network in.
+- name: ${job}-enmaasGatewayNetRx-${labels.pod.keyword}-${ns}
+  metricName.keyword: enmaasGatewayNetworkReceiveRate
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: enmaas
+# {%- endfor %}
+
+# Gateway pod network out.
+- name: ${job}-enmaasGatewayNetTx-${labels.pod.keyword}-${ns}
+  metricName.keyword: enmaasGatewayNetworkTransmitRate
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: enmaas
+# {%- endfor %}
+
+# Replicas per deployment.
+- name: ${job}-enmaasGatewayAvailableReplicas-${labels.deployment.keyword}
+  metricName.keyword: enmaasGatewayAvailableReplicas
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.deployment.keyword
+  agg:
+    agg_type: min
+  direction: -1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Restarts per pod.
+- name: ${job}-enmaasGatewayPodRestarts-${labels.pod.keyword}
+  metricName.keyword: enmaasGatewayPodRestarts
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: max
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# ===========================================================================
+# Ingress router (namespace openshift-ingress)
+# ===========================================================================
+
+# Router CPU per pod.
+- name: ${job}-enmaasRouterCPU-${labels.pod.keyword}-${ctr}-${ns}
+  metricName.keyword: enmaasRouterContainerCPU
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ctr: router
+      ns: openshift-ingress
+# {%- endfor %}
+
+# Router memory per pod - one degrading router stays visible.
+- name: ${job}-enmaasRouterMemory-${labels.pod.keyword}-${ctr}-${ns}
+  metricName.keyword: enmaasRouterContainerMemory
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ctr: router
+      ns: openshift-ingress
+# {%- endfor %}
+
+# Router network in.
+- name: ${job}-enmaasRouterNetRx-${labels.pod.keyword}-${ns}
+  metricName.keyword: enmaasRouterNetworkReceiveRate
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: openshift-ingress
+# {%- endfor %}
+
+# Router network out.
+- name: ${job}-enmaasRouterNetTx-${labels.pod.keyword}-${ns}
+  metricName.keyword: enmaasRouterNetworkTransmitRate
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: openshift-ingress
+# {%- endfor %}
+
+# ===========================================================================
+# Routes as HAProxy sees them - by (route), 5 ai-gateway* routes.
+# ===========================================================================
+
+# Mean response latency per route.
+- name: ${job}-enmaasRouteResponseLatencyAvg-${labels.route.keyword}
+  metricName.keyword: enmaasRouteResponseLatencyAvg
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 15
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Backend connect latency.
+- name: ${job}-enmaasRouteConnectLatencyAvg-${labels.route.keyword}
+  metricName.keyword: enmaasRouteConnectLatencyAvg
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 15
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Queue latency - the saturation signal.
+- name: ${job}-enmaasRouteQueueLatencyAvg-${labels.route.keyword}
+  metricName.keyword: enmaasRouteQueueLatencyAvg
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 15
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Sessions in flight per route.
+- name: ${job}-enmaasRouteCurrentSessions-${labels.route.keyword}
+  metricName.keyword: enmaasRouteCurrentSessions
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Requests waiting for a backend slot.
+- name: ${job}-enmaasRouteCurrentQueue-${labels.route.keyword}
+  metricName.keyword: enmaasRouteCurrentQueue
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Failed backend connections.
+- name: ${job}-enmaasRouteConnectionErrorRate-${labels.route.keyword}
+  metricName.keyword: enmaasRouteConnectionErrorRate
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Malformed/aborted responses.
+- name: ${job}-enmaasRouteResponseErrorRate-${labels.route.keyword}
+  metricName.keyword: enmaasRouteResponseErrorRate
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Request bytes in per route.
+- name: ${job}-enmaasRouteBytesInRate-${labels.route.keyword}
+  metricName.keyword: enmaasRouteBytesInRate
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Response bytes out per route.
+- name: ${job}-enmaasRouteBytesOutRate-${labels.route.keyword}
+  metricName.keyword: enmaasRouteBytesOutRate
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Healthy backends per route.
+- name: ${job}-enmaasRouteBackendServersUp-${labels.route.keyword}
+  metricName.keyword: enmaasRouteBackendServersUp
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: min
+  direction: -1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Responses/s by route and status class. Watch 5xx once traffic is in-cluster.
+- name: ${job}-enmaasRouteResponseRate-${labels.route.keyword}-${code}
+  metricName.keyword: enmaasRouteResponseRate
+  jobName.keyword: ${job}
+  labels.code.keyword: ${code}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 15
+  fan_out:
+# {%- for job in enmaas_jobs %}
+# {%- for code in ['1xx', '2xx', '3xx', '4xx', '5xx', 'other'] %}
+    - job: {{ job }}
+      code: {{ code }}
+# {%- endfor %}{%- endfor %}
+
+# Cumulative counter - monotonic, so a changepoint means a router restart.
+- name: ${job}-enmaasRouteResponseCount-${labels.route.keyword}-${code}
+  metricName.keyword: enmaasRouteResponseCount
+  jobName.keyword: ${job}
+  labels.code.keyword: ${code}
+  metric_of_interest: value
+  group_by:
+    - labels.route.keyword
+  agg:
+    agg_type: avg
+  direction: 0
+  threshold: 25
+  fan_out:
+# {%- for job in enmaas_jobs %}
+# {%- for code in ['1xx', '2xx', '3xx', '4xx', '5xx', 'other'] %}
+    - job: {{ job }}
+      code: {{ code }}
+# {%- endfor %}{%- endfor %}
+
+# ===========================================================================
+# Postgres - CloudNativePG cluster aigateway-pg
+# ===========================================================================
+
+# Postgres CPU Usage.
+- name: ${job}-enmaasPostgresCPU-${labels.pod.keyword}-${ctr}-${ns}
+  metricName.keyword: enmaasPostgresContainerCPU
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ctr: postgres
+      ns: enmaas
+# {%- endfor %}
+
+# Postgres memory per pod.
+- name: ${job}-enmaasPostgresMemory-${labels.pod.keyword}-${ctr}-${ns}
+  metricName.keyword: enmaasPostgresContainerMemory
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ctr: postgres
+      ns: enmaas
+# {%- endfor %}
+
+# ===========================================================================
+# Model simulator the gateway proxies to
+# ===========================================================================
+
+# Simulator CPU per pod.
+- name: ${job}-enmaasSimulatorCPU-${labels.pod.keyword}-${ns}
+  metricName.keyword: enmaasSimulatorContainerCPU
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ctr: llm-d-inference-sim
+      ns: enmaas
+# {%- endfor %}
+
+# Simulator memory per pod.
+- name: ${job}-enmaasSimulatorMemory-${labels.pod.keyword}-${ns}
+  metricName.keyword: enmaasSimulatorContainerMemory
+  jobName.keyword: ${job}
+  labels.container.keyword: ${ctr}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.pod.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 15
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ctr: llm-d-inference-sim
+      ns: enmaas
+# {%- endfor %}
+
+# Ready simulator pods.
+- name: ${job}-enmaasSimulatorReadyPods
+  metricName.keyword: enmaasSimulatorReadyPods
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  agg:
+    agg_type: min
+  direction: -1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# ===========================================================================
+# Nodes
+# ===========================================================================
+
+# CPU per node.
+- name: ${job}-enmaasNodeCPU-${labels.instance.keyword}
+  metricName.keyword: enmaasNodeCPU
+  jobName.keyword: ${job}
+  metric_of_interest: value
+  group_by:
+    - labels.instance.keyword
+  agg:
+    agg_type: avg
+  direction: 1
+  threshold: 15
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+# {%- endfor %}
+
+# Free memory per node (min = tightest node). Keeps node-exporter's own pod labels.
+- name: ${job}-enmaasNodeMemoryAvailable-${labels.instance.keyword}-${ns}
+  metricName.keyword: enmaasNodeMemoryAvailable
+  jobName.keyword: ${job}
+  labels.namespace.keyword: ${ns}
+  metric_of_interest: value
+  group_by:
+    - labels.instance.keyword
+  agg:
+    agg_type: min
+  direction: -1
+  threshold: 10
+  fan_out:
+# {%- for job in enmaas_jobs %}
+    - job: {{ job }}
+      ns: openshift-monitoring
+# {%- endfor %}
+
