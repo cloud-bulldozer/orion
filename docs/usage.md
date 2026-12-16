@@ -232,8 +232,10 @@ Requirements:
 - The path must point at the `collected-metrics-<uuid>/` folder itself
 - `--es-server` and `--metadata-index` are still required — history comes from OpenSearch
 - The local run's uuid is derived from the folder: the `collected-metrics-<uuid>` folder
-  name, falling back to the datapoints' `uuid` field. `--uuid` is not used by this flow
-  (it still serves its own OpenSearch metadata lookup when used without this flag)
+  name, falling back to the datapoints' `uuid` field. The `--uuid` flag is not related to
+  `--kube-burner-results`: it never identifies the local run — that always comes from the
+  folder — and it is not needed in this flow. When combined with `--baseline`, the run it
+  names is still fetched from OpenSearch and included in the comparison series
 
 Semantics:
 
@@ -264,7 +266,10 @@ Semantics:
   differently than the config's `metricName` (for example `etcdCompaction` vs
   `99thEtcdCompaction`, two names for the identical PromQL query), set
   `local_metric_name` on that metric. The alias is used only when the primary
-  `metricName` has no datapoints in the folder, and it is never sent to OpenSearch
+  `metricName` has no datapoints in the folder, and it is never sent to OpenSearch.
+  Note: configs using `local_metric_name` require this Orion version or newer — an
+  older binary treats the key as an OpenSearch document filter and silently matches
+  no data for that metric, even when local results are not in use
 - A `jobName` filter that matches no datapoints in the folder (the local run's
   jobs are named differently) is dropped locally with a warning, and all jobs of
   the run are included — unlike in OpenSearch, where `jobName` selects the main
@@ -278,7 +283,9 @@ Semantics:
   segment — the analysis reflects what changed at that point in time rather
   than local-run-vs-all-history. When the folder is newer than all matched
   history, both values behave identically
-- Metrics missing from the folder become NaN columns; the run is still analyzed
+- Metrics missing from the folder become NaN columns; the run is still analyzed. If
+  none of the configured metrics match the folder at all, the test errors out instead of
+  silently analyzing history alone
 
 ## Time-Based Filtering
 

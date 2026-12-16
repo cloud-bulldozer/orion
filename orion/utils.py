@@ -99,6 +99,11 @@ class Utils:
                 continue
             seen_names.add(name)
 
+            # Every key popped below is a member of RESERVED_METRIC_CONFIG_KEYS
+            # (orion/config.py). Popping them keeps analysis settings out of the
+            # metric dicts sent to OpenSearch and to the local kube-burner
+            # loader, both of which treat every non-reserved key as a filter.
+            # New analysis settings must be added to that constant (and here).
             labels = metric.pop("labels", None)
             direction = int(metric.pop("direction", 1))
             threshold = abs(int(metric.pop("threshold", test_threshold)))
@@ -614,7 +619,12 @@ class Utils:
         self.logger.info("The test %s has started", test["name"])
 
         kube_burner = None
-        if options.get("kube_burner_results"):
+        if options.get("kube_burner_results") and inject_local_row:
+            # Only the series that injects the local row (the periodic
+            # worker) owns the folder. Initializing the loader in the pull
+            # worker would switch its metadata source from the --uuid
+            # lookup to the test config, silently changing which runs the
+            # PR series selects even though no local row is added there.
             kube_burner = self._get_kube_burner_loader(
                 options["kube_burner_results"], self.uuid_field
             )
@@ -710,6 +720,22 @@ class Utils:
         test["metadata_columns"] = metadata_columns
         if not dataframe_list:
             return None, metrics_config
+        if metric_kube_burner is not None and not any(
+            local_uuid in set(df[self.uuid_field])
+            for df in dataframe_list
+            if self.uuid_field in df.columns
+        ):
+            # The local run is the run the operator asked to analyze. If no
+            # configured metric produced a row for it, analyzing the matched
+            # history alone would evaluate the wrong series — possibly
+            # reporting a clean result without ever looking at the folder.
+            self.logger.error(
+                "Local run %s contributed no metric rows from %s: none of "
+                "the configured metrics matched the folder. Refusing to "
+                "analyze history alone.",
+                local_uuid, options.get("kube_burner_results"),
+            )
+            return None, metrics_config
 
         uuid_timestamp_map = pd.DataFrame()
         for df in dataframe_list:
@@ -754,6 +780,12 @@ class Utils:
 
         # Add display field data if requested
         display_data = {run[self.uuid_field]: {field: (run.get(field) or "N/A") for field in options["display"]} for run in runs}
+        if kube_burner is not None:
+            # The local run has no OpenSearch metadata row to source display
+            # fields from: fall back to the folder's ci-index.json build
+            # metadata (e.g. the default buildUrl display column), the same
+            # values the build_meta fill below and --convert-tinyurl use.
+            display_data.setdefault(local_uuid, build_meta.get(local_uuid, {}))
         for field in options.get("display", []):
             merged_df.loc[:, field] = merged_df[self.uuid_field].apply(
                 lambda uuid, f=field: display_data.get(uuid, {}).get(f) or "N/A"

@@ -12,6 +12,7 @@ import pytest
 from opensearch_dsl import Search
 from opensearch_dsl.response import Response
 
+from orion.config import RESERVED_METRIC_CONFIG_KEYS
 from orion.matcher import Matcher
 from orion.tests.test_matcher import make_matcher_fixture
 
@@ -787,6 +788,128 @@ class TestLocalMetricNameExcluded:
 
         assert len(result["apiserverCPU"]) == 1
         assert result["apiserverCPU"][0]["cpu"] == 0.42
+
+
+def _raw_config_metric():
+    """Metric dict as it looks in a config file, before
+    Utils.get_metric_data pops the analysis settings: every
+    RESERVED_METRIC_CONFIG_KEYS key is present."""
+    return {
+        "name": "apiserverCPU",
+        "metricName": "containerCPU",
+        "metric_of_interest": "cpu",
+        "local_metric_name": "99thEtcdCompaction",
+        "labels": [],
+        "direction": 1,
+        "threshold": 10,
+        "correlation": "",
+        "context": 5,
+        "acceptable_range": None,
+        "timestamp": "timestamp",
+        "dry_run": False,
+        "fan_out": [],
+        "group_by": "labels.namespace.keyword",
+        "type": "metadata",
+        "agg": {"value": "cpu", "agg_type": "avg"},
+    }
+
+
+class TestReservedMetricKeysExcluded:
+    """Orion-interpreted metric settings (RESERVED_METRIC_CONFIG_KEYS) must
+    never become OpenSearch filters in any query path — even when the metric
+    dict still carries them (raw config metrics)."""
+
+    def _assert_only_real_filters(self, query):
+        match_fields = _collect_match_fields(query)
+        assert match_fields.get("metricName") == "containerCPU"
+        assert not (set(match_fields) & RESERVED_METRIC_CONFIG_KEYS)
+
+    def test_get_results_excludes_them(self, matcher_instance, monkeypatch):
+        captured = {}
+
+        def fake_query_index(search, *args, **kwargs):
+            captured["query"] = search.to_dict()
+            return []
+
+        monkeypatch.setattr(matcher_instance, "query_index", fake_query_index)
+
+        result = matcher_instance.get_results(
+            "uuid1", ["uuid1"], _raw_config_metric()
+        )
+
+        assert result == []
+        self._assert_only_real_filters(captured["query"])
+
+    def test_get_agg_metric_query_excludes_them(self, matcher_instance):
+        captured = {}
+
+        def mock_execute(self):
+            captured["query"] = self.to_dict()
+            return Response(
+                response={"aggregations": {"uuid": {"buckets": []}}}, search=self
+            )
+
+        with patch.object(Search, "execute", mock_execute):
+            result = matcher_instance.get_agg_metric_query(
+                ["uuid1"], _raw_config_metric()
+            )
+
+        assert result == []
+        self._assert_only_real_filters(captured["query"])
+
+    def test_get_agg_metrics_batch_excludes_them(self, matcher_instance):
+        captured = {}
+
+        def mock_execute(self):
+            captured["query"] = self.to_dict()
+            return Response(
+                response={"aggregations": {"uuid": {"buckets": []}}}, search=self
+            )
+
+        with patch.object(Search, "execute", mock_execute):
+            result = matcher_instance.get_agg_metrics_batch(
+                ["uuid1"], [_raw_config_metric()]
+            )
+
+        assert result == {"apiserverCPU": []}
+        self._assert_only_real_filters(captured["query"])
+
+    def test_get_results_batch_excludes_them(self, matcher_instance, monkeypatch):
+        captured = {}
+
+        def fake_query_index(search, *args, **kwargs):
+            captured["query"] = search.to_dict()
+            return []
+
+        monkeypatch.setattr(matcher_instance, "query_index", fake_query_index)
+
+        result = matcher_instance.get_results_batch(
+            ["uuid1"], [_raw_config_metric()]
+        )
+
+        assert result == {"apiserverCPU": []}
+        self._assert_only_real_filters(captured["query"])
+
+    def test_discover_field_values_excludes_them(self, matcher_instance):
+        """group_by discovery runs on raw config metrics (before
+        get_metric_data pops the analysis settings), so its query must
+        exclude every reserved key — including local_metric_name."""
+        captured = {}
+
+        def mock_execute(self):
+            captured["query"] = self.to_dict()
+            return Response(
+                response={"aggregations": {"group_values": {"buckets": []}}},
+                search=self,
+            )
+
+        with patch.object(Search, "execute", mock_execute):
+            values = matcher_instance.discover_field_values(
+                _raw_config_metric(), "labels.namespace.keyword", ["uuid1"]
+            )
+
+        assert values == []
+        self._assert_only_real_filters(captured["query"])
 
 
 class TestGetNested: # pylint: disable=protected-access

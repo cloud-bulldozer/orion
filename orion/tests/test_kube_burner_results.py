@@ -228,9 +228,23 @@ class TestFilterTranslation:
 
     def test_reserved_keys_ignored(self, results_dir):
         metric = _metric(**{"metricName.keyword": "nodeCPU-Masters"})
-        metric["agg"] = {"value": "value", "agg_type": "avg"}
-        metric["type"] = "metadata"
-        metric["group_by"] = "labels.mode"
+        # A raw config-style metric carrying every Orion-interpreted key
+        # (RESERVED_METRIC_CONFIG_KEYS): none may become a datapoint filter.
+        metric.update({
+            "agg": {"value": "value", "agg_type": "avg"},
+            "type": "metadata",
+            "group_by": "labels.mode",
+            "labels": [],
+            "direction": 1,
+            "threshold": 10,
+            "correlation": "",
+            "context": 5,
+            "dry_run": False,
+            "acceptable_range": None,
+            "timestamp": "timestamp",
+            "fan_out": [],
+            "local_metric_name": "someAlias",
+        })
         kb = KubeBurnerResults(str(results_dir))
         assert len(kb.filtered_datapoints(metric)) == 3
 
@@ -499,6 +513,30 @@ class TestJobNameRelaxation:
         })
         kb = KubeBurnerResults(str(results_dir))
         assert len(kb.filtered_datapoints(metric)) == 2
+
+    def test_no_relax_when_job_exists_but_other_filters_exclude(self, results_dir):
+        """jobA exists (its docs carry ns-a): combining jobName=jobA with
+        labels.namespace=ns-b matches nothing and must stay empty — the ES
+        path yields a missing metric, not jobB's data."""
+        metric = _metric(**{
+            "metricName.keyword": "nodeCPU-Masters",
+            "jobName.keyword": "jobA",
+            "labels.namespace.keyword": "ns-b",
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        assert kb.filtered_datapoints(metric) == []
+
+    def test_std_row_missing_when_job_exists_but_filters_exclude(self, results_dir):
+        """Same combined-filter case at the row level: no local row is
+        injected, so the metric becomes a NaN column instead of silently
+        carrying jobB's value."""
+        metric = _metric(**{
+            "metricName.keyword": "nodeCPU-Masters",
+            "jobName.keyword": "jobA",
+            "labels.namespace.keyword": "ns-b",
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        assert kb.local_std_row(metric, "value") is None
 
     def test_relax_keeps_other_filters(self, results_dir):
         metric = _metric(**{

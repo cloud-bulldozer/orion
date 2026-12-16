@@ -18,14 +18,9 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from orion.config import RESERVED_METRIC_CONFIG_KEYS
 from orion.logger import SingletonLogger
 from orion.matcher import Matcher
-
-# Metric config keys that are not filter fields (mirrors the exclusions in
-# Matcher.get_results / get_results_batch / get_agg_metrics_batch).
-RESERVED_METRIC_KEYS = {
-    "name", "metric_of_interest", "not", "agg", "type", "group_by", "local_metric_name"
-}
 
 # kube-burner's local indexing writes results into a folder named after the
 # run: collected-metrics-<uuid>.
@@ -207,25 +202,30 @@ class KubeBurnerResults:
         Config filters (``metricName.keyword``, ``jobName.keyword``,
         ``labels.namespace.keyword``, ``quantileName``, ``not`` ...) are
         translated to dot-notation lookups on each datapoint, mirroring
-        ``Matcher.get_results_batch``'s local re-filter.
+        ``Matcher.get_results_batch``'s local re-filter. Orion-interpreted
+        metric settings (RESERVED_METRIC_CONFIG_KEYS, e.g. ``agg``,
+        ``direction``, ``local_metric_name``) are never treated as filters.
 
         Two local-only fallbacks apply:
 
         - When the config sets ``local_metric_name`` and the primary
           ``metricName`` has no datapoints in the folder (the local run used a
           different metrics profile), the alias bucket is used instead.
-        - When the ``jobName`` filter matches no datapoints (the local run's
-          jobs are named differently), it is dropped and all jobs of the run
-          are included, with a warning. The folder is a single run, so
-          ``jobName`` cannot disambiguate anything locally the way it selects
-          the main job's window in OpenSearch.
+        - When the ``jobName`` filter names a job that does not exist in the
+          folder (the local run's jobs are named differently), it is dropped
+          and all jobs of the run are included, with a warning. The folder is
+          a single run, so ``jobName`` cannot disambiguate anything locally
+          the way it selects the main job's window in OpenSearch. When the
+          job does exist but the combined filters match nothing, the empty
+          result is kept — same as the ES path, which yields a missing
+          metric.
 
         All other filters still apply on top of either fallback.
         """
         positive = {
             key.replace(".keyword", ""): value
             for key, value in metric.items()
-            if key not in RESERVED_METRIC_KEYS
+            if key not in RESERVED_METRIC_CONFIG_KEYS
         }
         negative = {
             key.replace(".keyword", ""): value
@@ -261,17 +261,27 @@ class KubeBurnerResults:
 
         matched = _matching(positive)
         if not matched and "jobName" in positive:
-            relaxed = _matching(
-                {k: v for k, v in positive.items() if k != "jobName"}
+            # Relax jobName only when the requested job genuinely does not
+            # exist in the folder (the local run's jobs are named
+            # differently). When the job exists but the combined filters
+            # match nothing, keep the empty result: the ES path yields a
+            # missing metric there, not another job's data.
+            job_exists = any(
+                Matcher.get_nested(doc, "jobName") == positive["jobName"]
+                for doc in docs
             )
-            if relaxed:
-                self.logger.warning(
-                    "Metric '%s': jobName '%s' matches no datapoints in %s; "
-                    "including all jobs of the local run",
-                    metric.get("name", "<unnamed>"), positive["jobName"],
-                    self.results_dir,
+            if not job_exists:
+                relaxed = _matching(
+                    {k: v for k, v in positive.items() if k != "jobName"}
                 )
-                return relaxed
+                if relaxed:
+                    self.logger.warning(
+                        "Metric '%s': jobName '%s' matches no datapoints in %s; "
+                        "including all jobs of the local run",
+                        metric.get("name", "<unnamed>"), positive["jobName"],
+                        self.results_dir,
+                    )
+                    return relaxed
         return matched
 
     # ------------------------------------------------------------------

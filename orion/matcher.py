@@ -10,6 +10,7 @@ import pandas as pd
 from opensearchpy import OpenSearch
 from opensearchpy.exceptions import ConnectionError as OpenSearchConnectionError
 from opensearch_dsl import Search, Q
+from orion.config import RESERVED_METRIC_CONFIG_KEYS
 from orion.logger import SingletonLogger
 
 
@@ -297,9 +298,7 @@ class Matcher:
         metric_queries = [
             Q("match", **{metric_key: metric_value})
             for metric_key, metric_value in metrics.items()
-            if metric_key not in [
-                "name", "metric_of_interest", "not", "type", "group_by", "local_metric_name"
-            ]
+            if metric_key not in RESERVED_METRIC_CONFIG_KEYS
         ]
         exists_queries = []
         if exists_fields:
@@ -348,9 +347,7 @@ class Matcher:
         metric_queries = [
             Q("match", **{metric_key: metric_value})
             for metric_key, metric_value in metrics.items()
-            if metric_key not in [
-                "name", "metric_of_interest", "not", "agg", "type", "group_by", "local_metric_name"
-            ]
+            if metric_key not in RESERVED_METRIC_CONFIG_KEYS
         ]
         metric_query = Q("bool", must=metric_queries + not_queries)
         query = Q(
@@ -487,10 +484,7 @@ class Matcher:
             metric_filter_clauses = [
                 Q("match", **{k: v})
                 for k, v in metric.items()
-                if k not in (
-                    "name", "metric_of_interest", "not", "agg", "type", "group_by",
-                    "local_metric_name"
-                )
+                if k not in RESERVED_METRIC_CONFIG_KEYS
             ]
             not_clauses = [
                 ~Q("match", **{k: v})
@@ -597,9 +591,7 @@ class Matcher:
         if not metrics_list:
             return {}
 
-        excluded_keys = {
-            "name", "metric_of_interest", "not", "type", "group_by", "local_metric_name"
-        }
+        excluded_keys = RESERVED_METRIC_CONFIG_KEYS
         filter_fields_by_metric = []
         should_clauses = []
         for metric in metrics_list:
@@ -749,16 +741,10 @@ class Matcher:
         Returns:
             Sorted list of distinct string values.
         """
-        reserved_keys = {
-            "name", "metric_of_interest", "not", "agg", "type",
-            "labels", "direction", "threshold", "timestamp",
-            "correlation", "context", "acceptable_range",
-        }
-
         must_clauses = [Q("terms", **{self.uuid_field + ".keyword": uuids})]
 
         for key, value in metric.items():
-            if key in reserved_keys:
+            if key in RESERVED_METRIC_CONFIG_KEYS:
                 continue
             must_clauses.append(Q("match", **{key: value}))
 
