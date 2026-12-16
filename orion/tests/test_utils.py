@@ -7,7 +7,10 @@ Unit tests for orion/utils.py
 # pylint: disable = import-error
 # pylint: disable = missing-class-docstring
 
+import json
 import logging
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -85,3 +88,392 @@ class TestStandardizeTimestamp:
         ts = pd.Timestamp("2024-03-15 08:00:00", tz="UTC")
         result = utils.standardize_timestamp(ts)
         assert result == "2024-03-15T08:00:00"
+
+
+# ---------------------------------------------------------------------------
+# Local kube-burner results injection through Utils.process_test
+# ---------------------------------------------------------------------------
+
+LOCAL_UUID = "5f036a12-71d4-4d93-8281-b37b2167e548"
+ES_UUID_1 = "11111111-1111-1111-1111-111111111111"
+ES_UUID_2 = "22222222-2222-2222-2222-222222222222"
+
+
+def _kb_write_json(path, payload):
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _kb_results_folder(tmp_path, with_ci_index=True):
+    """Synthetic collected-metrics-<uuid>/ folder (same style as
+    test_kube_burner_results.py fixtures)."""
+    folder = tmp_path / f"collected-metrics-{LOCAL_UUID}"
+    folder.mkdir()
+    # 10 clean values (1..10) for the avg aggregation metric.
+    _kb_write_json(folder / "cpuEtcd.json", [
+        {
+            "uuid": LOCAL_UUID, "metricName": "cpuEtcd", "jobName": "etcd",
+            "timestamp": "2026-10-28T15:55:04Z", "value": value,
+        }
+        for value in range(1, 11)
+    ])
+    # Measurement metric for the standard-metric path.
+    _kb_write_json(folder / "podLatencyQuantilesMeasurement-jobA.json", [
+        {
+            "uuid": LOCAL_UUID, "metricName": "podLatencyQuantilesMeasurement",
+            "jobName": "jobA", "quantileName": "Ready", "P99": 5000, "P50": 2000,
+            "timestamp": "2026-10-28T16:00:19Z",
+        },
+        {
+            "uuid": LOCAL_UUID, "metricName": "podLatencyQuantilesMeasurement",
+            "jobName": "jobA", "quantileName": "Scheduled", "P99": 1000,
+            "timestamp": "2026-10-28T16:00:19Z",
+        },
+    ])
+    _kb_write_json(folder / "jobSummary.json", [
+        {
+            "uuid": LOCAL_UUID, "metricName": "jobSummary",
+            "timestamp": "2026-10-28T15:55:04Z", "ocpVersion": "4.19.0-ec.1",
+            "jobConfig": {"jobIterations": 100},
+        },
+    ])
+    if with_ci_index:
+        _kb_write_json(folder / "ci-index.json", {
+            "uuid": LOCAL_UUID, "ocpVersion": "4.19.0-ec.1",
+            "buildUrl": "https://ci.example/42", "buildTag": "job-42",
+        })
+    return folder
+
+
+def _kb_match_mock():
+    """MagicMock Matcher whose convert_to_df returns real DataFrames."""
+    match = MagicMock()
+    match.uuid_field = "uuid"
+
+    def _convert_to_df(data, columns=None, timestamp_field="timestamp"):
+        df = pd.json_normalize(data)
+        df = df.sort_values(by=[timestamp_field])
+        if columns is not None:
+            df = pd.DataFrame(df, columns=columns)
+        return df
+
+    match.convert_to_df.side_effect = _convert_to_df
+    return match
+
+
+def _kb_wire_match(match, es_uuids, versions=None):
+    """Wire metadata/version/build lookups for the given ES uuids.
+
+    versions may deliberately omit the local uuid (unindexed-run case).
+    """
+    if versions is None:
+        versions = {uuid: "4.18.0" for uuid in es_uuids}
+    runs = [
+        {
+            "uuid": uuid,
+            "buildUrl": f"https://ci.example/{uuid}",
+            "buildTag": f"tag-{uuid}",
+        }
+        for uuid in es_uuids
+    ]
+    match.get_uuid_by_metadata.return_value = runs
+
+    # pylint: disable-next=unused-argument
+    def _get_results(_, uuids, _metric, fields=None, timestamp_field="timestamp"):
+        if fields == ["ocpVersion"]:
+            return [
+                {"uuid": uuid, "ocpVersion": versions[uuid]}
+                for uuid in uuids if uuid in versions
+            ]
+        if fields == ["buildUrl"]:
+            return [
+                {
+                    "uuid": uuid,
+                    "buildUrl": f"https://ci.example/{uuid}",
+                    "buildTag": f"tag-{uuid}",
+                }
+                for uuid in uuids
+            ]
+        return []
+
+    match.get_results.side_effect = _get_results
+    return runs
+
+
+def _kb_options(folder, **overrides):
+    options = {
+        "uuid": "",
+        "baseline": "",
+        "node_count": False,
+        "benchmark_index": "perf-scale-metrics",
+        "convert_tinyurl": False,
+        "es_server": "http://es.example:9200",
+        "metadata_index": "metadata",
+        "lookback_size": 100,
+        "display": [],
+        "since": "",
+        "save_data_path": "out.csv",
+        "kube_burner_results": str(folder),
+    }
+    options.update(overrides)
+    return options
+
+
+def _kb_test_config(metrics):
+    return {
+        "name": "test-local-results",
+        "metrics": metrics,
+        "metadata": {"benchmark.keyword": "cluster-density-v2", "platform": "aws"},
+    }
+
+
+def _kb_agg_metric():
+    return {
+        "name": "avg_cpu",
+        "metricName.keyword": "cpuEtcd",
+        "metric_of_interest": "value",
+        "labels": [],
+        "direction": 1,
+        "threshold": 10,
+        "correlation": "",
+        "context": 5,
+        "agg": {"value": "value", "agg_type": "avg"},
+    }
+
+
+def _kb_std_metric():
+    return {
+        "name": "podLatency",
+        "metricName.keyword": "podLatencyQuantilesMeasurement",
+        "jobName.keyword": "jobA",
+        "quantileName": "Ready",
+        "metric_of_interest": "P99",
+        "labels": [],
+        "direction": -1,
+        "threshold": 5,
+        "correlation": "",
+        "context": 3,
+    }
+
+
+def _kb_es_agg_rows():
+    return [
+        {"uuid": ES_UUID_1, "timestamp": "2024-01-01T00:00:00Z", "value_avg": 0.5},
+        {"uuid": ES_UUID_2, "timestamp": "2024-01-02T00:00:00Z", "value_avg": 0.7},
+    ]
+
+
+def _kb_es_std_rows():
+    return [
+        {"uuid": ES_UUID_1, "timestamp": "2024-01-01T00:00:00Z", "P99": 100},
+        {"uuid": ES_UUID_2, "timestamp": "2024-01-02T00:00:00Z", "P99": 200},
+    ]
+
+
+class TestProcessTestLocalResults:
+
+    def test_periodic_flow_injects_local_row_last(self, tmp_path, utils):
+        """Local uuid excluded from ES queries; its row sorts last."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": _kb_es_agg_rows()}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder), datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        batch_uuids = match.get_agg_metrics_batch.call_args[0][0]
+        assert LOCAL_UUID not in batch_uuids
+        assert sorted(batch_uuids) == sorted([ES_UUID_1, ES_UUID_2])
+        assert list(merged_df["uuid"]) == [ES_UUID_1, ES_UUID_2, LOCAL_UUID]
+
+    def test_agg_naming_parity_end_to_end(self, tmp_path, utils):
+        """avg metric named avg_cpu yields one avg_cpu_avg column, local
+        value equals the folder mean."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": _kb_es_agg_rows()}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder), datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        avg_cols = [col for col in merged_df.columns if "avg_cpu" in col]
+        assert avg_cols == ["avg_cpu_avg"]
+        local_row = merged_df[merged_df["uuid"] == LOCAL_UUID]
+        assert len(local_row) == 1
+        assert local_row["avg_cpu_avg"].iloc[0] == pytest.approx(5.5)
+
+    def test_std_metric_end_to_end(self, tmp_path, utils):
+        """Standard metric: last-by-timestamp folder value lands in the df."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        match.get_results_batch.return_value = {"podLatency": _kb_es_std_rows()}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_std_metric()]), match,
+            _kb_options(folder), datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        local_row = merged_df[merged_df["uuid"] == LOCAL_UUID]
+        assert len(local_row) == 1
+        assert local_row["podLatency_P99"].iloc[0] == 5000
+
+    def test_local_uuid_unindexed_no_keyerror(self, tmp_path, utils):
+        """get_build_meta/get_map_pr_versions lack the local uuid: version
+        comes from the folder, buildUrl falls back to N/A."""
+        folder = _kb_results_folder(tmp_path, with_ci_index=False)
+        match = _kb_match_mock()
+        # versions deliberately omit LOCAL_UUID (unindexed local run)
+        _kb_wire_match(
+            match, [ES_UUID_1, ES_UUID_2],
+            versions={ES_UUID_1: "4.18.0", ES_UUID_2: "4.18.0"},
+        )
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": _kb_es_agg_rows()}
+        utils.sippy_pr_search = lambda version: []
+        utils.shorten_urls_batch = lambda urls_by_uuid: urls_by_uuid
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder, convert_tinyurl=True),
+            datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        local_row = merged_df[merged_df["uuid"] == LOCAL_UUID]
+        assert len(local_row) == 1
+        assert local_row["ocpVersion"].iloc[0] == "4.19.0-ec.1"
+        assert local_row["buildUrl"].iloc[0] == "N/A"
+
+    def test_pr_flow_does_not_inject_local_row(self, tmp_path, utils):
+        """inject_local_row=False: local uuid stays in the ES queries and no
+        local row is appended."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2, LOCAL_UUID])
+        # ES has no metric data for the local uuid
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": _kb_es_agg_rows()}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder), datetime.now(timezone.utc),
+            inject_local_row=False,
+        )
+
+        batch_uuids = match.get_agg_metrics_batch.call_args[0][0]
+        assert LOCAL_UUID in batch_uuids
+        assert set(merged_df["uuid"]) == {ES_UUID_1, ES_UUID_2}
+
+    def test_only_local_uuid_after_filter(self, tmp_path, utils):
+        """filter_runs keeps only the local uuid: ES metric queries get an
+        empty uuid list and the df has only the local row."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, LOCAL_UUID])
+        match.match_kube_burner.return_value = [
+            {"uuid": ES_UUID_1}, {"uuid": LOCAL_UUID},
+        ]
+        match.filter_runs.return_value = [LOCAL_UUID]
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder, benchmark_index="kube-burner-jobs"),
+            datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        assert not match.get_agg_metrics_batch.called
+        assert not match.get_results_batch.called
+        assert list(merged_df["uuid"]) == [LOCAL_UUID]
+        assert merged_df["avg_cpu_avg"].iloc[0] == pytest.approx(5.5)
+
+    def test_local_row_last_when_older_than_history(self, tmp_path, utils):
+        """The local run is the analyzed run: it stays the last point even
+        when its timestamp is older than every historical run (the exact
+        case of analyzing an old local folder against newer history)."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        # history newer than the local run (2026-10-28)
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": [
+            {"uuid": ES_UUID_1, "timestamp": "2026-12-01T00:00:00Z", "value_avg": 0.5},
+            {"uuid": ES_UUID_2, "timestamp": "2026-12-05T00:00:00Z", "value_avg": 0.7},
+        ]}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder),
+            datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        assert list(merged_df["uuid"]) == [ES_UUID_1, ES_UUID_2, LOCAL_UUID]
+        # history is fetched unbounded: no since bound on the metadata query
+        assert match.get_uuid_by_metadata.call_args.kwargs["since_date"] is None
+
+    def test_uuid_flag_does_not_affect_local_results(self, tmp_path, utils):
+        """--uuid set to a foreign value: the local row still uses the
+        folder's uuid; the flag never enters the local-results flow."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": _kb_es_agg_rows()}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder, uuid="99999999-9999-9999-9999-999999999999"),
+            datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        # local row carries the folder's uuid, not the flag's
+        assert list(merged_df["uuid"]) == [ES_UUID_1, ES_UUID_2, LOCAL_UUID]
+        local_row = merged_df[merged_df["uuid"] == LOCAL_UUID]
+        assert local_row["avg_cpu_avg"].iloc[0] == pytest.approx(5.5)
+        # no ES metadata lookup for the flag's uuid
+        match.get_metadata_by_uuid.assert_not_called()
+
+    def test_baseline_mode_still_injects_local_row(self, tmp_path, utils):
+        """Baseline mode: local row injected, local uuid excluded from ES
+        metric queries, build meta looked up for both uuids."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(
+            match, [ES_UUID_1, ES_UUID_2, LOCAL_UUID],
+            versions={
+                ES_UUID_1: "4.18.0", ES_UUID_2: "4.18.0",
+                LOCAL_UUID: "4.18.0",
+            },
+        )
+        match.get_agg_metrics_batch.return_value = {
+            "avg_cpu": [_kb_es_agg_rows()[0]]
+        }
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder, baseline=ES_UUID_1),
+            datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        batch_uuids = match.get_agg_metrics_batch.call_args[0][0]
+        assert LOCAL_UUID not in batch_uuids
+        assert sorted(batch_uuids) == [ES_UUID_1]
+        assert list(merged_df["uuid"]) == [ES_UUID_1, LOCAL_UUID]
+        local_row = merged_df[merged_df["uuid"] == LOCAL_UUID]
+        assert local_row["avg_cpu_avg"].iloc[0] == pytest.approx(5.5)

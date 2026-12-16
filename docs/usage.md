@@ -214,6 +214,54 @@ orion --uuid <current_uuid> --baseline "<uuid1>,<uuid2>,<uuid3>" --hunter-analyz
 
 **Note:** `--baseline` should only be used with `--uuid`
 
+### Local kube-burner Results
+Analyze a local kube-burner run as the newest point in the series:
+```bash
+orion --config cfg.yaml \
+  --kube-burner-results ./collected-metrics-<uuid> \
+  --hunter-analyze
+```
+
+`--kube-burner-results` takes the path to a local `collected-metrics-<uuid>/` folder,
+for example one produced by running kube-burner with `--local-indexing`. The local run
+is computed from the folder's data and appended as the newest point in the runs series,
+while historical runs are still fetched from OpenSearch.
+
+Requirements:
+
+- The path must point at the `collected-metrics-<uuid>/` folder itself
+- `--es-server` and `--metadata-index` are still required — history comes from OpenSearch
+- The local run's uuid is derived from the folder: the `collected-metrics-<uuid>` folder
+  name, falling back to the datapoints' `uuid` field. `--uuid` is not used by this flow
+  (it still serves its own OpenSearch metadata lookup when used without this flag)
+
+Semantics:
+
+- Aggregations (`avg/sum/max/min/count/percentiles`) are computed locally over all
+  matching datapoints in the folder, replicating the OpenSearch aggregation so the local
+  point is comparable to historical rows
+- Standard (non-agg) metrics use the last matching datapoint by timestamp
+- The local uuid is excluded from the OpenSearch metric queries, so local data wins even
+  if the run was also indexed
+- The local run is always the last point of the series: history is matched exactly as
+  without this flag (no additional time bound), and the local row is placed last even
+  when the folder is older than the matched history — its real timestamp is kept, and
+  the analysis treats it as the newest point
+- Metadata for historical matching comes from the test config (no OpenSearch metadata
+  lookup is performed for the local uuid)
+- Historical runs are matched and filtered exactly as without this flag (including the
+  `jobConfig.jobIterations` filter, which compares the ES runs among themselves) — the
+  local run never influences which ES runs are selected
+- Works with `--baseline`: baselines come from OpenSearch, the current run comes from the
+  folder
+- With `--pr-analysis`, only the periodic series gets the local run; PR series are built
+  purely from OpenSearch
+- Percentile values use local interpolation vs OpenSearch TDigest — tiny differences are
+  expected
+- `group_by` metrics discover groups from OpenSearch; groups only present locally are not
+  expanded
+- Metrics missing from the folder become NaN columns; the run is still analyzed
+
 ## Time-Based Filtering
 
 ### Lookback Period

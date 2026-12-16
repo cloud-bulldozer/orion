@@ -1,5 +1,5 @@
 # pylint: disable=cyclic-import
-# pylint: disable = line-too-long, too-many-arguments, consider-using-enumerate, broad-exception-caught
+# pylint: disable = line-too-long, too-many-arguments, consider-using-enumerate, broad-exception-caught, too-many-lines
 """
 module for all utility functions orion uses
 """
@@ -19,6 +19,7 @@ import requests
 from tabulate import tabulate
 
 from orion.config import expand_group_by
+from orion.kube_burner_results import KubeBurnerResults
 from orion.matcher import Matcher
 from orion.logger import SingletonLogger
 from orion.constants import BATCH_METRIC_CHUNK_SIZE
@@ -39,10 +40,29 @@ class Utils:
         self.uuid_field = uuid_field
         self.version_field = version_field
         self.logger = SingletonLogger.get_logger("Orion")
+        self._kube_burner_cache = {}
+
+    def _get_kube_burner_loader(
+        self, results_dir: str, uuid_field: str
+    ) -> KubeBurnerResults:
+        """Get (and cache) a KubeBurnerResults loader for a results folder.
+
+        Cached per (dir, uuid_field) so the window-expansion re-run reuses
+        the already-parsed folder. The run's uuid is derived from the folder
+        itself (folder name, then datapoints).
+        """
+        key = (results_dir, uuid_field)
+        if key not in self._kube_burner_cache:
+            self._kube_burner_cache[key] = KubeBurnerResults(
+                results_dir, uuid_field=uuid_field, logger=self.logger
+            )
+        return self._kube_burner_cache[key]
 
     # pylint: disable=too-many-locals
     def get_metric_data(
-        self, uuids: List[str], metrics: Dict[str, Any], match: Matcher, test_threshold: int, timestamp_field: str="timestamp"
+        self, uuids: List[str], metrics: Dict[str, Any], match: Matcher,
+        test_threshold: int, timestamp_field: str="timestamp",
+        kube_burner: KubeBurnerResults = None
     ) -> Tuple[List[pd.DataFrame], Dict[str, Any], List[str]]:
         """Gets details metrics based on metric yaml list
 
@@ -128,7 +148,7 @@ class Utils:
                 self._process_agg_batch(
                     uuids, group, match, meta_by_name,
                     dataframe_list, metrics_config, ts_field,
-                    metadata_columns
+                    metadata_columns, kube_burner
                 )
 
         if std_metrics:
@@ -136,7 +156,7 @@ class Utils:
                 self._process_std_batch(
                     uuids, group, match, meta_by_name,
                     dataframe_list, metrics_config, ts_field,
-                    metadata_columns
+                    metadata_columns, kube_burner
                 )
 
         return dataframe_list, metrics_config, metadata_columns
@@ -193,7 +213,7 @@ class Utils:
 
     def _process_agg_batch(self, uuids, agg_metrics, match, meta_by_name,
                            dataframe_list, metrics_config, timestamp_field,
-                           metadata_columns=None):
+                           metadata_columns=None, kube_burner=None):
         """Batch aggregation metrics into chunked ES queries with fallback."""
         for i in range(0, len(agg_metrics), BATCH_METRIC_CHUNK_SIZE):
             chunk = agg_metrics[i:i + BATCH_METRIC_CHUNK_SIZE]
@@ -202,8 +222,10 @@ class Utils:
                     "Batching aggregation metrics chunk %d-%d of %d",
                     i + 1, i + len(chunk), len(agg_metrics),
                 )
-                batch_results = match.get_agg_metrics_batch(
-                    uuids, chunk, timestamp_field
+                batch_results = (
+                    match.get_agg_metrics_batch(uuids, chunk, timestamp_field)
+                    if uuids
+                    else {m["name"]: [] for m in chunk}
                 )
                 for metric in chunk:
                     name = metric["name"]
@@ -211,7 +233,8 @@ class Utils:
                     meta = meta_by_name[name]
                     try:
                         metric_df, col_names = self._build_agg_dataframe(
-                            data, metric, match, meta["timestamp"]
+                            data, metric, match, meta["timestamp"],
+                            kube_burner=kube_burner
                         )
                         dataframe_list.append(metric_df)
                         self._restore_meta(metric, meta)
@@ -231,7 +254,8 @@ class Utils:
                     meta = meta_by_name[name]
                     try:
                         metric_df, col_names = self.process_aggregation_metric(
-                            uuids, metric, match, meta["timestamp"]
+                            uuids, metric, match, meta["timestamp"],
+                            kube_burner=kube_burner
                         )
                         dataframe_list.append(metric_df)
                         self._restore_meta(metric, meta)
@@ -242,7 +266,7 @@ class Utils:
 
     def _process_std_batch(self, uuids, std_metrics, match, meta_by_name,
                            dataframe_list, metrics_config, timestamp_field,
-                           metadata_columns=None):
+                           metadata_columns=None, kube_burner=None):
         """Batch standard metrics into chunked ES queries with fallback."""
         for i in range(0, len(std_metrics), BATCH_METRIC_CHUNK_SIZE):
             chunk = std_metrics[i:i + BATCH_METRIC_CHUNK_SIZE]
@@ -251,8 +275,10 @@ class Utils:
                     "Batching standard metrics chunk %d-%d of %d",
                     i + 1, i + len(chunk), len(std_metrics),
                 )
-                batch_results = match.get_results_batch(
-                    uuids, chunk, timestamp_field
+                batch_results = (
+                    match.get_results_batch(uuids, chunk, timestamp_field)
+                    if uuids
+                    else {m["name"]: [] for m in chunk}
                 )
                 for metric in chunk:
                     name = metric["name"]
@@ -262,6 +288,7 @@ class Utils:
                         metric_df, single_name = self.process_standard_metric(
                             uuids, metric, match, metric["metric_of_interest"],
                             meta["timestamp"], preloaded_data=data,
+                            kube_burner=kube_burner,
                         )
                         dataframe_list.append(metric_df)
                         self._restore_meta(metric, meta)
@@ -284,6 +311,7 @@ class Utils:
                         metric_df, single_name = self.process_standard_metric(
                             uuids, metric, match, metric["metric_of_interest"],
                             meta["timestamp"],
+                            kube_burner=kube_burner,
                         )
                         dataframe_list.append(metric_df)
                         self._restore_meta(metric, meta)
@@ -317,8 +345,17 @@ class Utils:
             names.append(new_name)
         return rename_map, names
 
-    def _build_agg_dataframe(self, data, metric, match, timestamp_field="timestamp"):
-        """Build a DataFrame from pre-fetched aggregation data."""
+    def _build_agg_dataframe(self, data, metric, match, timestamp_field="timestamp",
+                             kube_burner=None):
+        """Build a DataFrame from pre-fetched aggregation data.
+
+        When a kube_burner loader is given, the local run's row (computed from
+        the results folder) is appended so it becomes part of the series.
+        """
+        if kube_burner is not None:
+            local_row = kube_burner.local_agg_row(metric, timestamp_field)
+            if local_row is not None:
+                data.append(local_row)
         aggregation_value = metric["metric_of_interest"]
         aggregation_type = metric["agg"]["agg_type"]
 
@@ -348,7 +385,8 @@ class Utils:
 
 
     def process_aggregation_metric(
-        self, uuids: List[str],  metric: Dict[str, Any], match: Matcher, timestamp_field: str="timestamp"
+        self, uuids: List[str],  metric: Dict[str, Any], match: Matcher, timestamp_field: str="timestamp",
+        kube_burner: KubeBurnerResults = None
     ) -> pd.DataFrame:
         """
         Method to get an aggregated dataframe for a given metric.
@@ -358,6 +396,8 @@ class Utils:
             metric (Dict[str, Any]): Metric configuration dictionary.
             match (Matcher): Matcher instance for query operations.
             timestamp_field (str, optional): Timestamp field to use. Defaults to "timestamp".
+            kube_burner (KubeBurnerResults, optional): Local results loader; its
+                row for this metric is appended to the fetched data.
 
         Returns:
             pd.DataFrame: Aggregated metric dataframe and list of metric column names.
@@ -365,36 +405,9 @@ class Utils:
         self.logger.info("process_aggregation_metric")
         aggregated_metric_data = match.get_agg_metric_query(uuids, metric, timestamp_field)
         self.logger.debug("aggregated_metric_data %s", aggregated_metric_data)
-        aggregation_value = metric["metric_of_interest"]
-        aggregation_type = metric["agg"]["agg_type"]
-
-        agg_columns = self._get_agg_columns(
-            aggregated_metric_data, aggregation_value, aggregation_type
+        return self._build_agg_dataframe(
+            aggregated_metric_data, metric, match, timestamp_field, kube_burner
         )
-        if aggregation_type == "percentiles":
-            self.logger.info("percentile columns found: %s", agg_columns)
-
-        all_columns = [self.uuid_field, timestamp_field] + agg_columns
-
-        if len(aggregated_metric_data) == 0:
-            aggregated_df = pd.DataFrame(columns=all_columns)
-        else:
-            aggregated_df = match.convert_to_df(
-                aggregated_metric_data, columns=all_columns,
-                timestamp_field=timestamp_field
-            )
-            aggregated_df.loc[:, timestamp_field] = aggregated_df[timestamp_field].apply(self.standardize_timestamp)
-
-        aggregated_df = aggregated_df.drop_duplicates(subset=[self.uuid_field], keep="first")
-
-        rename_map, aggregated_metric_names = self._build_agg_rename_map(
-            agg_columns, metric["name"], aggregation_value, aggregation_type
-        )
-        aggregated_df = aggregated_df.rename(columns=rename_map)
-        if timestamp_field != "timestamp":
-            aggregated_df = aggregated_df.rename(columns={timestamp_field: "timestamp"})
-
-        return aggregated_df, aggregated_metric_names
 
     def standardize_timestamp(self, timestamp: Any) -> str:
         """Method to standardize timestamp formats
@@ -423,7 +436,8 @@ class Utils:
         match: Matcher,
         metric_value_field: str,
         timestamp_field: str="timestamp",
-        preloaded_data: List[Dict[Any, Any]] = None
+        preloaded_data: List[Dict[Any, Any]] = None,
+        kube_burner: KubeBurnerResults = None
     ) -> pd.DataFrame:
         """Method to get dataframe of standard metric
 
@@ -441,6 +455,12 @@ class Utils:
             standard_metric_data = preloaded_data
         else:
             standard_metric_data = match.get_results("", uuids, metric, timestamp_field=timestamp_field)
+        if kube_burner is not None:
+            local_row = kube_burner.local_std_row(
+                metric, metric_value_field, timestamp_field
+            )
+            if local_row is not None:
+                standard_metric_data.append(local_row)
         if len(standard_metric_data) == 0:
             standard_metric_df = pd.DataFrame(columns=[self.uuid_field, timestamp_field, metric_value_field])
         else:
@@ -576,7 +596,8 @@ class Utils:
         test: Dict[str, Any],
         match: Matcher,
         options: Dict[str, Any],
-        start_timestamp: datetime
+        start_timestamp: datetime,
+        inject_local_row: bool = False
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """
         Process a test and get the data for the test
@@ -592,6 +613,17 @@ class Utils:
         """
         self.logger.info("The test %s has started", test["name"])
 
+        kube_burner = None
+        if options.get("kube_burner_results"):
+            kube_burner = self._get_kube_burner_loader(
+                options["kube_burner_results"], self.uuid_field
+            )
+            self.logger.info(
+                "Using local kube-burner results from %s for uuid %s",
+                options["kube_burner_results"], kube_burner.uuid,
+            )
+        local_uuid = kube_burner.uuid if kube_burner is not None else ""
+
         test_threshold=0
         if "threshold" in test:
             test_threshold=test["threshold"]
@@ -599,11 +631,12 @@ class Utils:
         if "timestamp" in test:
             timestamp_field=test["timestamp"]
         # getting metadata
-        metadata = (
-            self.extract_metadata_from_test(test)
-            if options["uuid"] in ("", None)
-            else self.get_metadata_with_uuid(options["uuid"], match)
-        )
+        if kube_burner is not None or options["uuid"] in ("", None):
+            # local results mode (or no uuid given): metadata comes from the
+            # test config — no ES metadata lookup
+            metadata = self.extract_metadata_from_test(test)
+        else:
+            metadata = self.get_metadata_with_uuid(options["uuid"], match)
         # get uuids, buildUrls matching with the metadata
 
         # Parse since_date if provided
@@ -633,12 +666,20 @@ class Utils:
         # get uuids if there is a baseline
         if options["baseline"] not in ("", None):
             uuids = [uuid for uuid in re.split(r" |,", options["baseline"]) if uuid]
-            uuids.append(options["uuid"])
+            if options["uuid"]:
+                uuids.append(options["uuid"])
             build_meta = self.get_build_meta(uuids, match, timestamp_field)
             versions, prs = self.map_prs_version(uuids, match, timestamp_field)
         elif not uuids:
             self.logger.info("No UUID present for given metadata")
             return None, None
+        if kube_burner is not None:
+            # local run metadata: version from the folder's jobSummary,
+            # build metadata opportunistically from ci-index.json
+            local_version = kube_burner.local_version(self.version_field)
+            if local_version:
+                versions.setdefault(local_uuid, local_version)
+            build_meta.setdefault(local_uuid, kube_burner.local_build_meta())
         match.index = options.get("benchmark_index") or test.get("benchmark_index")
 
         uuids = self.filter_uuids_on_index(
@@ -649,14 +690,22 @@ class Utils:
             options["baseline"],
             options["node_count"],
         )
+        if kube_burner is not None and inject_local_row:
+            # local data wins: exclude the local uuid from the ES metric queries
+            metric_uuids = [uuid for uuid in uuids if uuid != local_uuid]
+            metric_kube_burner = kube_burner
+        else:
+            metric_uuids = uuids
+            metric_kube_burner = None
         # expand groupBy metric templates using live OpenSearch data
         test["metrics"] = expand_group_by(
-            test["metrics"], match, uuids, self.logger
+            test["metrics"], match, metric_uuids, self.logger
         )
 
         metrics = test["metrics"]
         dataframe_list, metrics_config, metadata_columns = self.get_metric_data(
-            uuids, metrics, match, test_threshold, timestamp_field
+            metric_uuids, metrics, match, test_threshold, timestamp_field,
+            kube_burner=metric_kube_burner
         )
         test["metadata_columns"] = metadata_columns
         if not dataframe_list:
@@ -680,10 +729,21 @@ class Utils:
 
         merged_df = merged_df.merge(uuid_timestamp_map, on=self.uuid_field, how="left")
         merged_df = merged_df.sort_values(by="timestamp")
+        if inject_local_row and local_uuid:
+            # The local run is the analyzed run: always the last point of
+            # the series, even when the folder is older than the matched
+            # history (its real timestamp is kept).
+            merged_df = pd.concat(
+                [
+                    merged_df[merged_df[self.uuid_field] != local_uuid],
+                    merged_df[merged_df[self.uuid_field] == local_uuid],
+                ],
+                ignore_index=True,
+            )
 
         if len(versions) > 0 :
             merged_df.loc[:, self.version_field] = merged_df[self.uuid_field].apply(
-                lambda uuid: versions[uuid]
+                lambda uuid: versions.get(uuid, "N/A")
             )
 
         # Add display field data if requested
@@ -703,10 +763,15 @@ class Utils:
                 lambda uuid: build_meta.get(uuid, {}).get("buildTag") or "N/A"
             )
         if options["convert_tinyurl"]:
-            all_urls = {uuid: build_meta[uuid]["buildUrl"] for uuid in merged_df[self.uuid_field]}
+            all_urls = {
+                uuid: (build_meta.get(uuid, {}).get("buildUrl") or "N/A")
+                for uuid in merged_df[self.uuid_field]
+            }
             shortened = self.shorten_urls_batch(all_urls)
             merged_df.loc[:, "buildUrl"] = merged_df[self.uuid_field].apply(
-                lambda uuid: shortened.get(uuid, build_meta[uuid]["buildUrl"])
+                lambda uuid: shortened.get(
+                    uuid, build_meta.get(uuid, {}).get("buildUrl") or "N/A"
+                )
             )
         # Print PRs at the end, since they include commas and confuse other tools
         if len(prs) > 0:
@@ -983,7 +1048,7 @@ def get_subtracted_timestamp(time_duration: str, start_timestamp=datetime.now(ti
     Returns:
         datetime: return datetime of given timegap from now
     """
-    logger = SingletonLogger.get_logger("Orion")
+    logger = SingletonLogger.get_or_create_logger("Orion")
     reg_ex = re.match(r"^(?:(\d+)d)?(?:(\d+)h)?$", time_duration)
     if not reg_ex:
         logger.error("Wrong format for time duration, please provide in XdYh")

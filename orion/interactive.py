@@ -292,6 +292,7 @@ def _build_cli_command(params: dict) -> str:  # pylint: disable=too-many-branche
         "ack": "--ack",
         "uuid": "--uuid",
         "baseline": "--baseline",
+        "kube_burner_results": "--kube-burner-results",
         "lookback": "--lookback",
         "since": "--since",
         "es_server": "--es-server",
@@ -497,6 +498,7 @@ def _section_datasource(params: dict) -> None:
 
     params["uuid"] = ""
     params["baseline"] = ""
+    params["kube_burner_results"] = ""
     params["lookback"] = None
     params["since"] = None
 
@@ -530,6 +532,14 @@ def _section_datasource(params: dict) -> None:
             )
             or ""
         )
+    params["kube_burner_results"] = (
+        _ask(
+            questionary.text,
+            "  Path to local kube-burner collected-metrics folder (blank to skip):",
+            style=ORION_STYLE,
+        )
+        or ""
+    )
 
     params["lookback_size"] = 10000
     if _ask(

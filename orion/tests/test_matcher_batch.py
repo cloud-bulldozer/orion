@@ -645,7 +645,7 @@ class TestGetResultsBatch:
 
 
 class TestGetNested: # pylint: disable=protected-access
-    """Unit tests for Matcher._get_nested."""
+    """Unit tests for Matcher.get_nested."""
 
     @pytest.mark.parametrize("doc,key,expected", [
         ({"a": 1}, "a", 1),
@@ -660,11 +660,11 @@ class TestGetNested: # pylint: disable=protected-access
         ({}, "a", None),
     ])
     def test_get_nested(self, doc, key, expected):
-        assert Matcher._get_nested(doc, key) == expected
+        assert Matcher.get_nested(doc, key) == expected
 
     def test_flat_key_without_dot(self):
-        assert Matcher._get_nested({"x": 42}, "x") == 42
+        assert Matcher.get_nested({"x": 42}, "x") == 42
 
     def test_deeply_nested(self):
         doc = {"a": {"b": {"c": {"d": "deep"}}}}
-        assert Matcher._get_nested(doc, "a.b.c.d") == "deep"
+        assert Matcher.get_nested(doc, "a.b.c.d") == "deep"
