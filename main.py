@@ -468,6 +468,20 @@ ALGORITHM_FLAGS = ["hunter_analyze", "orig_analyze"]
 @click.option("--column-group-size", type=int, default=5, help="Number of metrics per column group in text report")
 @click.option("--uuid", default="", help="UUID to use as base for comparisons")
 @click.option(
+    "--kube-burner-results",
+    default="",
+    help="Path to a local kube-burner collected-metrics-<uuid> folder; analyze that run as the newest point in the series (uuid derived from the folder)",
+)
+@click.option(
+    "--kube-burner-position",
+    type=click.Choice(["end", "timestamp"]),
+    default="end",
+    help=(
+        "Where the local kube-burner run sits in the series: 'end' (default) "
+        "always last, 'timestamp' at its real chronological position"
+    ),
+)
+@click.option(
     "--baseline", default="", help="Baseline UUID(s) to to compare against uuid"
 )
 @click.option("--lookback", help="Get data from last X days and Y hours. Format in XdYh")
@@ -577,6 +591,14 @@ def main(**kwargs):
     if not kwargs["metadata_index"] or not kwargs["es_server"]:
         logger.error("metadata-index and es-server flags must be provided")
         sys.exit(1)
+    if kwargs["kube_burner_results"]:
+        if not Path(kwargs["kube_burner_results"]).is_dir():
+            click.echo(
+                "Error: --kube-burner-results path is not a directory: "
+                f"{kwargs['kube_burner_results']}",
+                err=True,
+            )
+            sys.exit(1)
     if kwargs["pr_analysis"]:
         input_vars = kwargs["input_vars"]
         required_var_env = {

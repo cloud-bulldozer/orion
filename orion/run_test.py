@@ -228,7 +228,7 @@ def analyze(test, kwargs, is_pull=False):
     logger = SingletonLogger.get_logger("Orion")
     start_timestamp = get_start_timestamp(kwargs, test, is_pull)
     fingerprint_matched_df, metrics_config = utils.process_test(
-        test, matcher, kwargs, start_timestamp
+        test, matcher, kwargs, start_timestamp, inject_local_row=not is_pull
     )
 
     if fingerprint_matched_df is None:
@@ -290,7 +290,8 @@ def analyze(test, kwargs, is_pull=False):
             "metadata_index"
         )
         expanded_fingerprint_matched_df, _ = utils.process_test(
-            test, matcher, expanded_kwargs, expanded_start_timestamp
+            test, matcher, expanded_kwargs, expanded_start_timestamp,
+            inject_local_row=not is_pull
         )
 
         expanded_points = (

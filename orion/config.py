@@ -14,12 +14,26 @@ import yaml
 from orion.logger import SingletonLogger
 
 
-# Metric settings interpreted by Orion rather than sent to OpenSearch as filters.
-# These cannot be used as fan_out variable names or direct overrides.
+# Metric config keys interpreted by Orion itself. Single source of truth for
+# every place that must tell metric *filters* apart from metric *settings*:
+#
+# - fan_out entries cannot use them as variable names or direct overrides
+#   (expand_fan_out)
+# - Matcher query building never sends them to OpenSearch as document filters
+#   (get_results, get_agg_metric_query, get_agg_metrics_batch,
+#   get_results_batch, discover_field_values)
+# - KubeBurnerResults.filtered_datapoints never matches them against local
+#   datapoints
+#
+# Utils.get_metric_data pops the per-metric analysis settings (labels,
+# direction, threshold, acceptable_range, timestamp, correlation, context,
+# dry_run) before metrics reach any query or the local loader; keeping those
+# keys in this set makes the filtering robust even for raw config metrics.
+# Any new Orion-interpreted metric key must be added here.
 RESERVED_METRIC_CONFIG_KEYS = {
     "acceptable_range", "agg", "context", "correlation", "direction", "dry_run",
-    "fan_out", "group_by", "labels", "metric_of_interest", "name", "not",
-    "threshold", "timestamp", "type",
+    "fan_out", "group_by", "labels", "local_metric_name", "metric_of_interest",
+    "name", "not", "threshold", "timestamp", "type",
 }
 
 

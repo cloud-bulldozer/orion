@@ -10,6 +10,7 @@ import pandas as pd
 from opensearchpy import OpenSearch
 from opensearchpy.exceptions import ConnectionError as OpenSearchConnectionError
 from opensearch_dsl import Search, Q
+from orion.config import RESERVED_METRIC_CONFIG_KEYS
 from orion.logger import SingletonLogger
 
 
@@ -297,7 +298,7 @@ class Matcher:
         metric_queries = [
             Q("match", **{metric_key: metric_value})
             for metric_key, metric_value in metrics.items()
-            if metric_key not in ["name", "metric_of_interest", "not", "type", "group_by"]
+            if metric_key not in RESERVED_METRIC_CONFIG_KEYS
         ]
         exists_queries = []
         if exists_fields:
@@ -346,7 +347,7 @@ class Matcher:
         metric_queries = [
             Q("match", **{metric_key: metric_value})
             for metric_key, metric_value in metrics.items()
-            if metric_key not in ["name", "metric_of_interest", "not", "agg", "type", "group_by"]
+            if metric_key not in RESERVED_METRIC_CONFIG_KEYS
         ]
         metric_query = Q("bool", must=metric_queries + not_queries)
         query = Q(
@@ -483,7 +484,7 @@ class Matcher:
             metric_filter_clauses = [
                 Q("match", **{k: v})
                 for k, v in metric.items()
-                if k not in ("name", "metric_of_interest", "not", "agg", "type", "group_by")
+                if k not in RESERVED_METRIC_CONFIG_KEYS
             ]
             not_clauses = [
                 ~Q("match", **{k: v})
@@ -590,7 +591,7 @@ class Matcher:
         if not metrics_list:
             return {}
 
-        excluded_keys = {"name", "metric_of_interest", "not", "type", "group_by"}
+        excluded_keys = RESERVED_METRIC_CONFIG_KEYS
         filter_fields_by_metric = []
         should_clauses = []
         for metric in metrics_list:
@@ -633,11 +634,11 @@ class Matcher:
             matched = False
             for metric_name, match_fields, not_fields in filter_fields_by_metric:
                 matches_positive = all(
-                    self._get_nested(doc, k.replace(".keyword", "")) == v
+                    self.get_nested(doc, k.replace(".keyword", "")) == v
                     for k, v in match_fields.items()
                 )
                 matches_negative = all(
-                    self._get_nested(doc, k.replace(".keyword", "")) != v
+                    self.get_nested(doc, k.replace(".keyword", "")) != v
                     for k, v in not_fields.items()
                 )
                 if matches_positive and matches_negative:
@@ -687,7 +688,7 @@ class Matcher:
         df.to_csv(csv_file_path)
 
     @staticmethod
-    def _get_nested(doc: dict, key: str):
+    def get_nested(doc: dict, key: str):
         """Retrieve a value from a nested dict using dot-notation key.
 
         Falls back to flat key lookup so plain (non-nested) fields still work.
@@ -696,7 +697,7 @@ class Matcher:
             parts = key.split(".", 1)
             sub = doc.get(parts[0])
             if isinstance(sub, dict):
-                return Matcher._get_nested(sub, parts[1])
+                return Matcher.get_nested(sub, parts[1])
         return doc.get(key)
 
     def dotDictFind(self, data: dict, find: str) -> str:
@@ -740,16 +741,10 @@ class Matcher:
         Returns:
             Sorted list of distinct string values.
         """
-        reserved_keys = {
-            "name", "metric_of_interest", "not", "agg", "type",
-            "labels", "direction", "threshold", "timestamp",
-            "correlation", "context", "acceptable_range",
-        }
-
         must_clauses = [Q("terms", **{self.uuid_field + ".keyword": uuids})]
 
         for key, value in metric.items():
-            if key in reserved_keys:
+            if key in RESERVED_METRIC_CONFIG_KEYS:
                 continue
             must_clauses.append(Q("match", **{key: value}))
 

@@ -214,6 +214,79 @@ orion --uuid <current_uuid> --baseline "<uuid1>,<uuid2>,<uuid3>" --hunter-analyz
 
 **Note:** `--baseline` should only be used with `--uuid`
 
+### Local kube-burner Results
+Analyze a local kube-burner run as the newest point in the series:
+```bash
+orion --config cfg.yaml \
+  --kube-burner-results ./collected-metrics-<uuid> \
+  --hunter-analyze
+```
+
+`--kube-burner-results` takes the path to a local `collected-metrics-<uuid>/` folder,
+for example one produced by running kube-burner with `--local-indexing`. The local run
+is computed from the folder's data and appended as the newest point in the runs series,
+while historical runs are still fetched from OpenSearch.
+
+Requirements:
+
+- The path must point at the `collected-metrics-<uuid>/` folder itself
+- `--es-server` and `--metadata-index` are still required — history comes from OpenSearch
+- The local run's uuid is derived from the folder: the `collected-metrics-<uuid>` folder
+  name, falling back to the datapoints' `uuid` field. The `--uuid` flag is not related to
+  `--kube-burner-results`: it never identifies the local run — that always comes from the
+  folder — and it is not needed in this flow. When combined with `--baseline`, the run it
+  names is still fetched from OpenSearch and included in the comparison series
+
+Semantics:
+
+- Aggregations (`avg/sum/max/min/count/percentiles`) are computed locally over all
+  matching datapoints in the folder, replicating the OpenSearch aggregation so the local
+  point is comparable to historical rows
+- Standard (non-agg) metrics use the last matching datapoint by timestamp
+- The local uuid is excluded from the OpenSearch metric queries, so local data wins even
+  if the run was also indexed
+- The local run is always the last point of the series: history is matched exactly as
+  without this flag (no additional time bound), and the local row is placed last even
+  when the folder is older than the matched history — its real timestamp is kept, and
+  the analysis treats it as the newest point
+- Metadata for historical matching comes from the test config (no OpenSearch metadata
+  lookup is performed for the local uuid)
+- Historical runs are matched and filtered exactly as without this flag (including the
+  `jobConfig.jobIterations` filter, which compares the ES runs among themselves) — the
+  local run never influences which ES runs are selected
+- Works with `--baseline`: baselines come from OpenSearch, the current run comes from the
+  folder
+- With `--pr-analysis`, only the periodic series gets the local run; PR series are built
+  purely from OpenSearch
+- Percentile values use local interpolation vs OpenSearch TDigest — tiny differences are
+  expected
+- `group_by` metrics discover groups from OpenSearch; groups only present locally are not
+  expanded
+- Cross-profile metric names: when the local run's metrics profile names a metric
+  differently than the config's `metricName` (for example `etcdCompaction` vs
+  `99thEtcdCompaction`, two names for the identical PromQL query), set
+  `local_metric_name` on that metric. The alias is used only when the primary
+  `metricName` has no datapoints in the folder, and it is never sent to OpenSearch.
+  Note: configs using `local_metric_name` require this Orion version or newer — an
+  older binary treats the key as an OpenSearch document filter and silently matches
+  no data for that metric, even when local results are not in use
+- A `jobName` filter that matches no datapoints in the folder (the local run's
+  jobs are named differently) is dropped locally with a warning, and all jobs of
+  the run are included — unlike in OpenSearch, where `jobName` selects the main
+  workload job's window out of the run's create/workload/gc jobs. Relaxed values
+  can include create-phase samples; same-workload folders are unaffected because
+  the filter matches there
+- `--kube-burner-position` controls where the local run sits in the series:
+  `end` (default) always places it last, `timestamp` places it at its real
+  chronological position among the matched history. With `timestamp`, a
+  changepoint at the local run includes any newer history in the post-change
+  segment — the analysis reflects what changed at that point in time rather
+  than local-run-vs-all-history. When the folder is newer than all matched
+  history, both values behave identically
+- Metrics missing from the folder become NaN columns; the run is still analyzed. If
+  none of the configured metrics match the folder at all, the test errors out instead of
+  silently analyzing history alone
+
 ## Time-Based Filtering
 
 ### Lookback Period
