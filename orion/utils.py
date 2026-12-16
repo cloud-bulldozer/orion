@@ -729,10 +729,16 @@ class Utils:
 
         merged_df = merged_df.merge(uuid_timestamp_map, on=self.uuid_field, how="left")
         merged_df = merged_df.sort_values(by="timestamp")
-        if inject_local_row and local_uuid:
+        if (
+            inject_local_row
+            and local_uuid
+            and options.get("kube_burner_position") != "timestamp"
+        ):
             # The local run is the analyzed run: always the last point of
             # the series, even when the folder is older than the matched
-            # history (its real timestamp is kept).
+            # history (its real timestamp is kept). --kube-burner-position
+            # timestamp opts out: the sort above already places the local
+            # row at its real chronological position.
             merged_df = pd.concat(
                 [
                     merged_df[merged_df[self.uuid_field] != local_uuid],

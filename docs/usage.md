@@ -271,6 +271,13 @@ Semantics:
   workload job's window out of the run's create/workload/gc jobs. Relaxed values
   can include create-phase samples; same-workload folders are unaffected because
   the filter matches there
+- `--kube-burner-position` controls where the local run sits in the series:
+  `end` (default) always places it last, `timestamp` places it at its real
+  chronological position among the matched history. With `timestamp`, a
+  changepoint at the local run includes any newer history in the post-change
+  segment — the analysis reflects what changed at that point in time rather
+  than local-run-vs-all-history. When the folder is newer than all matched
+  history, both values behave identically
 - Metrics missing from the folder become NaN columns; the run is still analyzed
 
 ## Time-Based Filtering

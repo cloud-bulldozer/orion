@@ -424,6 +424,49 @@ class TestProcessTestLocalResults:
         # history is fetched unbounded: no since bound on the metadata query
         assert match.get_uuid_by_metadata.call_args.kwargs["since_date"] is None
 
+    def test_position_timestamp_places_local_row_chronologically(self, tmp_path, utils):
+        """--kube-burner-position timestamp: an older local folder sorts at
+        its real position (first) instead of being forced last."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        # history newer than the local run (2026-10-28)
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": [
+            {"uuid": ES_UUID_1, "timestamp": "2026-12-01T00:00:00Z", "value_avg": 0.5},
+            {"uuid": ES_UUID_2, "timestamp": "2026-12-05T00:00:00Z", "value_avg": 0.7},
+        ]}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder, kube_burner_position="timestamp"),
+            datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        assert list(merged_df["uuid"]) == [LOCAL_UUID, ES_UUID_1, ES_UUID_2]
+
+    def test_position_timestamp_interleaves_with_history(self, tmp_path, utils):
+        """history straddles the local run: chronological order puts the
+        local row between the older and the newer history run."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": [
+            {"uuid": ES_UUID_1, "timestamp": "2026-09-01T00:00:00Z", "value_avg": 0.5},
+            {"uuid": ES_UUID_2, "timestamp": "2026-12-01T00:00:00Z", "value_avg": 0.7},
+        ]}
+        utils.sippy_pr_search = lambda version: []
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([_kb_agg_metric()]), match,
+            _kb_options(folder, kube_burner_position="timestamp"),
+            datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        assert list(merged_df["uuid"]) == [ES_UUID_1, LOCAL_UUID, ES_UUID_2]
+
     def test_uuid_flag_does_not_affect_local_results(self, tmp_path, utils):
         """--uuid set to a foreign value: the local row still uses the
         folder's uuid; the flag never enters the local-results flow."""

@@ -473,6 +473,15 @@ ALGORITHM_FLAGS = ["hunter_analyze", "orig_analyze"]
     help="Path to a local kube-burner collected-metrics-<uuid> folder; analyze that run as the newest point in the series (uuid derived from the folder)",
 )
 @click.option(
+    "--kube-burner-position",
+    type=click.Choice(["end", "timestamp"]),
+    default="end",
+    help=(
+        "Where the local kube-burner run sits in the series: 'end' (default) "
+        "always last, 'timestamp' at its real chronological position"
+    ),
+)
+@click.option(
     "--baseline", default="", help="Baseline UUID(s) to to compare against uuid"
 )
 @click.option("--lookback", help="Get data from last X days and Y hours. Format in XdYh")

@@ -293,6 +293,7 @@ def _build_cli_command(params: dict) -> str:  # pylint: disable=too-many-branche
         "uuid": "--uuid",
         "baseline": "--baseline",
         "kube_burner_results": "--kube-burner-results",
+        "kube_burner_position": "--kube-burner-position",
         "lookback": "--lookback",
         "since": "--since",
         "es_server": "--es-server",
@@ -499,6 +500,7 @@ def _section_datasource(params: dict) -> None:
     params["uuid"] = ""
     params["baseline"] = ""
     params["kube_burner_results"] = ""
+    params["kube_burner_position"] = ""
     params["lookback"] = None
     params["since"] = None
 
@@ -540,6 +542,22 @@ def _section_datasource(params: dict) -> None:
         )
         or ""
     )
+    if params["kube_burner_results"]:
+        position = _ask(
+            questionary.select,
+            "  Position of the local run in the series:",
+            choices=[
+                questionary.Choice(
+                    "End  — always the newest point  (default)", "end"
+                ),
+                questionary.Choice(
+                    "Timestamp  — its real chronological position", "timestamp"
+                ),
+            ],
+            style=ORION_STYLE,
+        )
+        # 'end' is the flag default: keep it out of the generated command
+        params["kube_burner_position"] = "" if position == "end" else position
 
     params["lookback_size"] = 10000
     if _ask(
