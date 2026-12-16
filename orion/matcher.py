@@ -297,7 +297,9 @@ class Matcher:
         metric_queries = [
             Q("match", **{metric_key: metric_value})
             for metric_key, metric_value in metrics.items()
-            if metric_key not in ["name", "metric_of_interest", "not", "type", "group_by"]
+            if metric_key not in [
+                "name", "metric_of_interest", "not", "type", "group_by", "local_metric_name"
+            ]
         ]
         exists_queries = []
         if exists_fields:
@@ -346,7 +348,9 @@ class Matcher:
         metric_queries = [
             Q("match", **{metric_key: metric_value})
             for metric_key, metric_value in metrics.items()
-            if metric_key not in ["name", "metric_of_interest", "not", "agg", "type", "group_by"]
+            if metric_key not in [
+                "name", "metric_of_interest", "not", "agg", "type", "group_by", "local_metric_name"
+            ]
         ]
         metric_query = Q("bool", must=metric_queries + not_queries)
         query = Q(
@@ -483,7 +487,10 @@ class Matcher:
             metric_filter_clauses = [
                 Q("match", **{k: v})
                 for k, v in metric.items()
-                if k not in ("name", "metric_of_interest", "not", "agg", "type", "group_by")
+                if k not in (
+                    "name", "metric_of_interest", "not", "agg", "type", "group_by",
+                    "local_metric_name"
+                )
             ]
             not_clauses = [
                 ~Q("match", **{k: v})
@@ -590,7 +597,9 @@ class Matcher:
         if not metrics_list:
             return {}
 
-        excluded_keys = {"name", "metric_of_interest", "not", "type", "group_by"}
+        excluded_keys = {
+            "name", "metric_of_interest", "not", "type", "group_by", "local_metric_name"
+        }
         filter_fields_by_metric = []
         should_clauses = []
         for metric in metrics_list:

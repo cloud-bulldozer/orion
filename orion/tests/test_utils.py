@@ -447,6 +447,57 @@ class TestProcessTestLocalResults:
         # no ES metadata lookup for the flag's uuid
         match.get_metadata_by_uuid.assert_not_called()
 
+    def test_jobname_relaxation_end_to_end(self, tmp_path, utils):
+        """Config filters jobName udn-density-pods but the folder's cpuEtcd
+        docs are tagged jobName etcd: the jobName filter is dropped locally
+        and the row is computed over all the run's docs."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": _kb_es_agg_rows()}
+        utils.sippy_pr_search = lambda version: []
+
+        metric = _kb_agg_metric()
+        metric["jobName.keyword"] = "udn-density-pods"
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([metric]), match,
+            _kb_options(folder), datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        local_row = merged_df[merged_df["uuid"] == LOCAL_UUID]
+        assert len(local_row) == 1
+        assert local_row["avg_cpu_avg"].iloc[0] == pytest.approx(5.5)
+
+    def test_local_metric_name_alias_end_to_end(self, tmp_path, utils):
+        """Config names etcdCompaction but the folder only has cpuEtcd under
+        that alias: the local row comes from the alias bucket and the key is
+        not stripped before reaching the loader."""
+        folder = _kb_results_folder(tmp_path)
+        match = _kb_match_mock()
+        _kb_wire_match(match, [ES_UUID_1, ES_UUID_2])
+        match.get_agg_metrics_batch.return_value = {"avg_cpu": _kb_es_agg_rows()}
+        utils.sippy_pr_search = lambda version: []
+
+        metric = _kb_agg_metric()
+        metric["metricName.keyword"] = "etcdCompaction"
+        metric["local_metric_name"] = "cpuEtcd"
+
+        merged_df, _ = utils.process_test(
+            _kb_test_config([metric]), match,
+            _kb_options(folder), datetime.now(timezone.utc),
+            inject_local_row=True,
+        )
+
+        # the metric dict reached the matcher with the alias key intact
+        chunk = match.get_agg_metrics_batch.call_args[0][1]
+        assert chunk[0]["local_metric_name"] == "cpuEtcd"
+        # local row computed from the cpuEtcd bucket: mean of 1..10
+        local_row = merged_df[merged_df["uuid"] == LOCAL_UUID]
+        assert len(local_row) == 1
+        assert local_row["avg_cpu_avg"].iloc[0] == pytest.approx(5.5)
+
     def test_baseline_mode_still_injects_local_row(self, tmp_path, utils):
         """Baseline mode: local row injected, local uuid excluded from ES
         metric queries, build meta looked up for both uuids."""

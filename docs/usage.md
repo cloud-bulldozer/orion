@@ -260,6 +260,17 @@ Semantics:
   expected
 - `group_by` metrics discover groups from OpenSearch; groups only present locally are not
   expanded
+- Cross-profile metric names: when the local run's metrics profile names a metric
+  differently than the config's `metricName` (for example `etcdCompaction` vs
+  `99thEtcdCompaction`, two names for the identical PromQL query), set
+  `local_metric_name` on that metric. The alias is used only when the primary
+  `metricName` has no datapoints in the folder, and it is never sent to OpenSearch
+- A `jobName` filter that matches no datapoints in the folder (the local run's
+  jobs are named differently) is dropped locally with a warning, and all jobs of
+  the run are included — unlike in OpenSearch, where `jobName` selects the main
+  workload job's window out of the run's create/workload/gc jobs. Relaxed values
+  can include create-phase samples; same-workload folders are unaffected because
+  the filter matches there
 - Metrics missing from the folder become NaN columns; the run is still analyzed
 
 ## Time-Based Filtering

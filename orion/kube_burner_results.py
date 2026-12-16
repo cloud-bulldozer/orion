@@ -23,7 +23,9 @@ from orion.matcher import Matcher
 
 # Metric config keys that are not filter fields (mirrors the exclusions in
 # Matcher.get_results / get_results_batch / get_agg_metrics_batch).
-RESERVED_METRIC_KEYS = {"name", "metric_of_interest", "not", "agg", "type", "group_by"}
+RESERVED_METRIC_KEYS = {
+    "name", "metric_of_interest", "not", "agg", "type", "group_by", "local_metric_name"
+}
 
 # kube-burner's local indexing writes results into a folder named after the
 # run: collected-metrics-<uuid>.
@@ -206,6 +208,19 @@ class KubeBurnerResults:
         ``labels.namespace.keyword``, ``quantileName``, ``not`` ...) are
         translated to dot-notation lookups on each datapoint, mirroring
         ``Matcher.get_results_batch``'s local re-filter.
+
+        Two local-only fallbacks apply:
+
+        - When the config sets ``local_metric_name`` and the primary
+          ``metricName`` has no datapoints in the folder (the local run used a
+          different metrics profile), the alias bucket is used instead.
+        - When the ``jobName`` filter matches no datapoints (the local run's
+          jobs are named differently), it is dropped and all jobs of the run
+          are included, with a warning. The folder is a single run, so
+          ``jobName`` cannot disambiguate anything locally the way it selects
+          the main job's window in OpenSearch.
+
+        All other filters still apply on top of either fallback.
         """
         positive = {
             key.replace(".keyword", ""): value
@@ -218,19 +233,46 @@ class KubeBurnerResults:
         }
         metric_name = positive.pop("metricName", None)
         if metric_name is not None:
-            docs = self._datapoints_by_metric().get(metric_name, [])
+            buckets = self._datapoints_by_metric()
+            docs = buckets.get(metric_name, [])
+            if not docs:
+                alias = metric.get("local_metric_name")
+                if alias and alias != metric_name and buckets.get(alias):
+                    self.logger.info(
+                        "Metric '%s': no local datapoints for '%s'; "
+                        "using local_metric_name '%s'",
+                        metric.get("name", "<unnamed>"), metric_name, alias,
+                    )
+                    docs = buckets[alias]
         else:
             docs = [
                 doc
                 for datapoints in self._datapoints_by_metric().values()
                 for doc in datapoints
             ]
-        return [
-            doc
-            for doc in docs
-            if all(Matcher.get_nested(doc, k) == v for k, v in positive.items())
-            and all(Matcher.get_nested(doc, k) != v for k, v in negative.items())
-        ]
+
+        def _matching(filters: Dict[str, Any]) -> List[Dict[str, Any]]:
+            return [
+                doc
+                for doc in docs
+                if all(Matcher.get_nested(doc, k) == v for k, v in filters.items())
+                and all(Matcher.get_nested(doc, k) != v for k, v in negative.items())
+            ]
+
+        matched = _matching(positive)
+        if not matched and "jobName" in positive:
+            relaxed = _matching(
+                {k: v for k, v in positive.items() if k != "jobName"}
+            )
+            if relaxed:
+                self.logger.warning(
+                    "Metric '%s': jobName '%s' matches no datapoints in %s; "
+                    "including all jobs of the local run",
+                    metric.get("name", "<unnamed>"), positive["jobName"],
+                    self.results_dir,
+                )
+                return relaxed
+        return matched
 
     # ------------------------------------------------------------------
     # Timestamp helpers

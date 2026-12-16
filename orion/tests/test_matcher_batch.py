@@ -644,6 +644,151 @@ class TestGetResultsBatch:
         assert result["podReadyLatency"][0]["P99"] == 4500
 
 
+def _collect_match_fields(node):
+    """Recursively collect all term/match field->value pairs from a query dict."""
+    found = {}
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "match" and isinstance(value, dict):
+                found.update(value)
+            else:
+                found.update(_collect_match_fields(value))
+    elif isinstance(node, list):
+        for item in node:
+            found.update(_collect_match_fields(item))
+    return found
+
+
+class TestLocalMetricNameExcluded:
+    """local_metric_name is a local-results alias: it must never become an
+    OpenSearch filter in any query path."""
+
+    def test_get_results_excludes_it(self, matcher_instance, monkeypatch):
+        captured = {}
+
+        def fake_query_index(search, *args, **kwargs):
+            captured["query"] = search.to_dict()
+            return []
+
+        monkeypatch.setattr(matcher_instance, "query_index", fake_query_index)
+
+        result = matcher_instance.get_results(
+            "uuid1", ["uuid1"], {
+                "name": "apiserverCPU",
+                "metricName": "containerCPU",
+                "local_metric_name": "99thEtcdCompaction",
+                "metric_of_interest": "cpu",
+            }
+        )
+
+        assert result == []
+        match_fields = _collect_match_fields(captured["query"])
+        assert "local_metric_name" not in match_fields
+        assert match_fields.get("metricName") == "containerCPU"
+
+    def test_get_agg_metric_query_excludes_it(self, matcher_instance):
+        captured = {}
+
+        def mock_execute(self):
+            captured["query"] = self.to_dict()
+            return Response(
+                response={"aggregations": {"uuid": {"buckets": []}}}, search=self
+            )
+
+        with patch.object(Search, "execute", mock_execute):
+            result = matcher_instance.get_agg_metric_query(
+                ["uuid1"], {
+                    "name": "etcdCPU",
+                    "metricName": "containerCPU",
+                    "local_metric_name": "99thEtcdCompaction",
+                    "metric_of_interest": "cpu",
+                    "agg": {"value": "cpu", "agg_type": "avg"},
+                }
+            )
+
+        assert result == []
+        match_fields = _collect_match_fields(captured["query"])
+        assert "local_metric_name" not in match_fields
+        assert match_fields.get("metricName") == "containerCPU"
+
+    def test_get_agg_metrics_batch_excludes_it(self, matcher_instance):
+        captured = {}
+
+        def mock_execute(self):
+            captured["query"] = self.to_dict()
+            return Response(
+                response={"aggregations": {"uuid": {"buckets": []}}}, search=self
+            )
+
+        with patch.object(Search, "execute", mock_execute):
+            result = matcher_instance.get_agg_metrics_batch(
+                ["uuid1"], [{
+                    "name": "etcdCPU",
+                    "metricName": "containerCPU",
+                    "local_metric_name": "99thEtcdCompaction",
+                    "metric_of_interest": "cpu",
+                    "agg": {"value": "cpu", "agg_type": "avg"},
+                }]
+            )
+
+        assert result == {"etcdCPU": []}
+        match_fields = _collect_match_fields(captured["query"])
+        assert "local_metric_name" not in match_fields
+        assert match_fields.get("metricName") == "containerCPU"
+
+    def test_get_results_batch_excludes_it(self, matcher_instance, monkeypatch):
+        captured = {}
+
+        def fake_query_index(search, *args, **kwargs):
+            captured["query"] = search.to_dict()
+            return []
+
+        monkeypatch.setattr(matcher_instance, "query_index", fake_query_index)
+
+        result = matcher_instance.get_results_batch(
+            ["uuid1"], [{
+                "name": "apiserverCPU",
+                "metricName": "containerCPU",
+                "local_metric_name": "99thEtcdCompaction",
+                "metric_of_interest": "cpu",
+            }]
+        )
+
+        assert result == {"apiserverCPU": []}
+        match_fields = _collect_match_fields(captured["query"])
+        assert "local_metric_name" not in match_fields
+        assert match_fields.get("metricName") == "containerCPU"
+
+    def test_get_results_batch_refilter_ignores_doc_field(
+        self, matcher_instance, monkeypatch
+    ):
+        """A doc carrying a local_metric_name field still routes by its real
+        filters (the local re-filter ignores the key)."""
+        metrics_list = [{
+            "name": "apiserverCPU",
+            "metricName": "containerCPU",
+            "local_metric_name": "99thEtcdCompaction",
+            "metric_of_interest": "cpu",
+        }]
+
+        fake_hits = [
+            _make_fake_hit({
+                "uuid": "uuid1",
+                "metricName": "containerCPU",
+                "local_metric_name": "somethingElse",
+                "cpu": 0.42,
+            }),
+        ]
+
+        monkeypatch.setattr(matcher_instance, "query_index",
+                            lambda *a, **k: fake_hits)
+
+        result = matcher_instance.get_results_batch(["uuid1"], metrics_list)
+
+        assert len(result["apiserverCPU"]) == 1
+        assert result["apiserverCPU"][0]["cpu"] == 0.42
+
+
 class TestGetNested: # pylint: disable=protected-access
     """Unit tests for Matcher.get_nested."""
 

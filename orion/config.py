@@ -18,8 +18,8 @@ from orion.logger import SingletonLogger
 # These cannot be used as fan_out variable names or direct overrides.
 RESERVED_METRIC_CONFIG_KEYS = {
     "acceptable_range", "agg", "context", "correlation", "direction", "dry_run",
-    "fan_out", "group_by", "labels", "metric_of_interest", "name", "not",
-    "threshold", "timestamp", "type",
+    "fan_out", "group_by", "labels", "local_metric_name", "metric_of_interest",
+    "name", "not", "threshold", "timestamp", "type",
 }
 
 

@@ -414,6 +414,151 @@ class TestLocalAggRow:
 
 
 # ---------------------------------------------------------------------------
+# local_metric_name alias (cross-profile name fallback)
+# ---------------------------------------------------------------------------
+
+class TestLocalNameFallback:
+
+    def test_alias_used_when_primary_absent(self, results_dir):
+        metric = _agg_metric("avg", **{"metricName.keyword": "etcdCompaction"})
+        metric["local_metric_name"] = "cpuEtcd"
+        kb = KubeBurnerResults(str(results_dir))
+        row = kb.local_agg_row(metric)
+        # avg over cpuEtcd's 10 values (1..10) even though no etcdCompaction
+        # datapoint exists
+        assert row is not None
+        assert row["value_avg"] == pytest.approx(5.5)
+
+    def test_alias_used_with_remaining_filters(self, results_dir):
+        metric = _metric(
+            **{
+                "metricName.keyword": "etcdCompaction",
+                "quantileName": "Ready",
+            }
+        )
+        metric["local_metric_name"] = "podLatencyQuantilesMeasurement"
+        kb = KubeBurnerResults(str(results_dir))
+        row = kb.local_std_row(metric, "P99")
+        assert row == {
+            "uuid": UUID,
+            "timestamp": "2026-10-28T16:00:19Z",
+            "P99": 5000,
+        }
+
+    def test_primary_wins_when_present(self, results_dir):
+        metric = _agg_metric("avg", **{"metricName.keyword": "cpuEtcd"})
+        metric["local_metric_name"] = "nodeCPU-Masters"
+        kb = KubeBurnerResults(str(results_dir))
+        docs = kb.filtered_datapoints(metric)
+        # cpuEtcd's 10 docs, not nodeCPU-Masters' 3
+        assert len(docs) == 10
+        assert all(doc["metricName"] == "cpuEtcd" for doc in docs)
+
+    def test_alias_same_as_primary_ignored(self, results_dir):
+        metric = _agg_metric("avg", **{"metricName.keyword": "cpuEtcd"})
+        metric["local_metric_name"] = "cpuEtcd"
+        kb = KubeBurnerResults(str(results_dir))
+        assert len(kb.filtered_datapoints(metric)) == 10
+
+    def test_alias_missing_too_returns_none(self, results_dir):
+        metric = _agg_metric("avg", **{"metricName.keyword": "etcdCompaction"})
+        metric["local_metric_name"] = "alsoAbsent"
+        kb = KubeBurnerResults(str(results_dir))
+        assert kb.filtered_datapoints(metric) == []
+        assert kb.local_agg_row(metric) is None
+
+    def test_alias_key_not_treated_as_filter(self, results_dir):
+        metric = _metric(**{"jobName.keyword": "jobA"})
+        metric["local_metric_name"] = "whatever"
+        kb = KubeBurnerResults(str(results_dir))
+        docs = kb.filtered_datapoints(metric)
+        # all jobA docs across buckets (nodeCPU-Masters 2 +
+        # podLatencyQuantilesMeasurement 2), unconstrained by the alias key
+        assert len(docs) == 4
+
+
+# ---------------------------------------------------------------------------
+# jobName relaxation (local run's jobs named differently)
+# ---------------------------------------------------------------------------
+
+class TestJobNameRelaxation:
+
+    def test_relax_when_jobname_matches_nothing(self, results_dir):
+        metric = _metric(**{
+            "metricName.keyword": "nodeCPU-Masters",
+            "jobName.keyword": "udn-density-pods",
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        # all 3 nodeCPU-Masters docs instead of 0
+        assert len(kb.filtered_datapoints(metric)) == 3
+
+    def test_no_relax_when_jobname_matches(self, results_dir):
+        metric = _metric(**{
+            "metricName.keyword": "nodeCPU-Masters",
+            "jobName.keyword": "jobA",
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        assert len(kb.filtered_datapoints(metric)) == 2
+
+    def test_relax_keeps_other_filters(self, results_dir):
+        metric = _metric(**{
+            "metricName.keyword": "nodeCPU-Masters",
+            "jobName.keyword": "udn-density-pods",
+            "labels.namespace.keyword": "ns-a",
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        docs = kb.filtered_datapoints(metric)
+        assert len(docs) == 2
+        assert all(doc["labels"]["namespace"] == "ns-a" for doc in docs)
+
+    def test_relax_keeps_not_filters(self, results_dir):
+        metric = _metric(**{
+            "metricName.keyword": "nodeCPU-Masters",
+            "jobName.keyword": "udn-density-pods",
+            "not": {"jobName.keyword": "jobB"},
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        docs = kb.filtered_datapoints(metric)
+        assert len(docs) == 2
+        assert all(doc["jobName"] == "jobA" for doc in docs)
+
+    def test_no_relax_when_still_empty(self, results_dir):
+        metric = _metric(**{
+            "metricName.keyword": "containerCPU",
+            "jobName.keyword": "whatever",
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        assert kb.filtered_datapoints(metric) == []
+
+    def test_relax_agg_value(self, results_dir):
+        metric = _agg_metric(
+            "avg",
+            **{
+                "metricName.keyword": "nodeCPU-Masters",
+                "jobName.keyword": "udn-density-pods",
+            }
+        )
+        kb = KubeBurnerResults(str(results_dir))
+        row = kb.local_agg_row(metric)
+        # avg over all jobs' docs: (10 + 30 + 50) / 3
+        assert row["value_avg"] == pytest.approx(30.0)
+
+    def test_relax_std_row_last_by_timestamp(self, results_dir):
+        metric = _metric(**{
+            "metricName.keyword": "nodeCPU-Masters",
+            "jobName.keyword": "nope",
+            "labels.mode.keyword": "idle",
+        })
+        kb = KubeBurnerResults(str(results_dir))
+        row = kb.local_std_row(metric, "value")
+        assert row == {
+            "uuid": UUID,
+            "timestamp": "2026-10-28T15:56:04Z",
+            "value": 30,
+        }
+
+
+# ---------------------------------------------------------------------------
 # jobSummary / version / build metadata
 # ---------------------------------------------------------------------------
 

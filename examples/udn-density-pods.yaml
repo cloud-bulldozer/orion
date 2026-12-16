@@ -177,6 +177,9 @@ tests:
 
       - name: etcdCompaction-${ag}
         metricName.keyword: etcdCompaction
+        # udn-cnc runs name the identical query (delta(etcd_debugging_mvcc_
+        # db_compaction_total_duration_milliseconds_sum[1m:30s])/2) differently
+        local_metric_name: 99thEtcdCompaction
         metric_of_interest: value
         agg:
           agg_type: ${ag}
